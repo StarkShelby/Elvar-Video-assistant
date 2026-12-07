@@ -1,0 +1,77 @@
+
+# ==========================================
+# AI MEETING ASSISTANT - REQUIREMENTS
+# ==========================================
+
+# Streamlit UI
+streamlit
+
+# Environment variables
+python-dotenv
+
+# ==========================================
+# AUDIO PROCESSING & TRANSCRIPTION
+# ==========================================
+
+# Local Whisper speech-to-text
+openai-whisper
+
+# PyTorch for Whisper and ML models
+torch
+torchaudio
+
+# YouTube audio downloading
+yt-dlp
+
+# Audio processing
+pydub
+soundfile
+librosa
+
+# ==========================================
+# LANGUAGE TRANSLATION
+# ==========================================
+
+# Hindi to English translation
+deep-translator
+
+# ==========================================
+# LANGCHAIN & MISTRAL AI
+# ==========================================
+
+langchain
+langchain-core
+langchain-community
+langchain-mistralai
+
+# ==========================================
+# RAG & VECTOR DATABASE
+# ==========================================
+
+chromadb
+langchain-chroma
+langchain-huggingface
+
+# HuggingFace embeddings
+sentence-transformers
+transformers
+huggingface-hub
+
+# ==========================================
+# DOCUMENT PROCESSING & EXPORT
+# ==========================================
+
+# PDF generation
+reportlab
+
+# PDF reading (if needed)
+pypdf
+
+# ==========================================
+# UTILITIES
+# ==========================================
+
+requests
+numpy
+pandas
+tqdm

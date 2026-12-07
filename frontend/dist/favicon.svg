@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="elvar-grad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9333EA"/>
+      <stop offset="48%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#elvar-grad)"/>
+  <!-- 5 crisp white waveform bars matching the Elvar logo -->
+  <rect x="15" y="27" width="4.5" height="10" rx="2.25" fill="#FFFFFF"/>
+  <rect x="22.5" y="21" width="4.5" height="22" rx="2.25" fill="#FFFFFF"/>
+  <rect x="30" y="15" width="4.5" height="34" rx="2.25" fill="#FFFFFF"/>
+  <rect x="37.5" y="21" width="4.5" height="22" rx="2.25" fill="#FFFFFF"/>
+  <rect x="45" y="27" width="4.5" height="10" rx="2.25" fill="#FFFFFF"/>
+</svg>
