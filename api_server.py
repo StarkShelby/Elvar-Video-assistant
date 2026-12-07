@@ -56,6 +56,7 @@ app.add_middleware(
     allow_origins=[
         "https://elvar-video-assistant.vercel.app",
     ],
+    allow_origin_regex=r"https://elvar-video-assistant(?:-[a-z0-9-]+)?\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
