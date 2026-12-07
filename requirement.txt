@@ -66,6 +66,9 @@ reportlab
 
 # PDF reading (if needed)
 pypdf
+fastapi
+uvicorn[standard]
+python-multipart
 
 # ==========================================
 # UTILITIES
