@@ -1,0 +1,14 @@
+# Downloaded media
+download/
+*.wav
+*.mp3
+*.mp4
+*.m4a
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Environment variables
+.env
