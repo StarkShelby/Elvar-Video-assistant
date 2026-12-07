@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { getAuthProviders, loginUser, registerUser } from '../services/api';
+import { getApiUrl, getAuthProviders, loginUser, registerUser } from '../services/api';
 
 export default function SignInPage() {
   const navigate = useNavigate();
@@ -39,7 +39,7 @@ export default function SignInPage() {
       );
       return;
     }
-    window.location.href = `/api/auth/${provider}/login`;
+    window.location.href = getApiUrl(`/auth/${provider}/login`);
   };
 
   const handleSubmit = async (e) => {

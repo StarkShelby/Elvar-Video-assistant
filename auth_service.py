@@ -46,19 +46,18 @@ def _frontend_base_url(request: Request) -> str:
     configured = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
     if configured:
         return configured
-    # When proxied through Vite (localhost:5173 or 127.0.0.1:5173), X-Forwarded-Host or Referer/Host reflects frontend origin
-    forwarded_host = request.headers.get("x-forwarded-host")
-    forwarded_proto = request.headers.get("x-forwarded-proto", "http")
-    if forwarded_host:
-        return f"{forwarded_proto}://{forwarded_host}"
-    host = request.headers.get("host", "localhost:5173")
-    if ":8000" in host:
-        return "http://localhost:5173"
-    return f"{request.url.scheme}://{host}"
+    return "https://elvar-video-assistant.vercel.app"
+
+
+def _backend_base_url(request: Request) -> str:
+    configured = (os.getenv("BACKEND_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    return "https://elvar-video-assistant.onrender.com"
 
 
 def _oauth_callback_url(request: Request, provider: str) -> str:
-    base = _frontend_base_url(request)
+    base = _backend_base_url(request)
     return f"{base}/api/auth/{provider}/callback"
 
 

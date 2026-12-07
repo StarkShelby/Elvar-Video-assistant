@@ -1,4 +1,10 @@
-const API_BASE = '/api';
+const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL || 'https://elvar-video-assistant.onrender.com'
+).replace(/\/$/, '') + '/api';
+
+export function getApiUrl(path) {
+  return `${API_BASE}${path}`;
+}
 
 export class ApiError extends Error {
   constructor(message, status = 0, code = 'API_ERROR') {
@@ -27,7 +33,7 @@ async function parseErrorResponse(response) {
 async function requestJson(path, options = {}) {
   let response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
+    response = await fetch(getApiUrl(path), {
       credentials: 'include',
       ...options,
     });
@@ -80,7 +86,7 @@ export function uploadVideoFile(file, language = 'english', onUploadProgress) {
     formData.append('language', language);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_BASE}/process`);
+    xhr.open('POST', getApiUrl('/process'));
     xhr.withCredentials = true;
 
     if (xhr.upload && typeof onUploadProgress === 'function') {
