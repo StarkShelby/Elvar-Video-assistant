@@ -245,6 +245,9 @@ def _run_video_pipeline(
 class ChatRequest(BaseModel):
     question: str
 
+@app.get("/")
+def home():
+    return {"message": "Welcome to ELVAR API"}
 
 @app.get("/api/health")
 def health_check():
@@ -253,6 +256,7 @@ def health_check():
         "whisper_model": os.getenv("WHISPER_MODEL", "small"),
         "groq_configured": bool(os.getenv("GROQ_API_KEY")),
     }
+
 
 
 @app.get("/api/sessions")
