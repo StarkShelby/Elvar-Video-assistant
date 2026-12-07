@@ -1,48 +1,46 @@
 
 # ==========================================
-# AI MEETING ASSISTANT - REQUIREMENTS
+# ELVAR - BACKEND REQUIREMENTS
 # ==========================================
 
-# Streamlit UI
-streamlit
+# FastAPI backend
+fastapi
+uvicorn[standard]
+python-multipart
 
-# Environment variables
+# Environment variables and utilities
 python-dotenv
+requests
+tqdm
 
 # ==========================================
 # AUDIO PROCESSING & TRANSCRIPTION
 # ==========================================
 
-# Local Whisper speech-to-text
 openai-whisper
-
-# PyTorch for Whisper and ML models
-torch
-torchaudio
-
-# YouTube audio downloading
-yt-dlp
-
-# Audio processing
 pydub
 soundfile
 librosa
+numpy<2
+
+# YouTube downloading
+yt-dlp
 
 # ==========================================
 # LANGUAGE TRANSLATION
 # ==========================================
 
-# Hindi to English translation
 deep-translator
 
 # ==========================================
-# LANGCHAIN & MISTRAL AI
+# LANGCHAIN & GROQ
 # ==========================================
 
 langchain
 langchain-core
 langchain-community
-langchain-mistralai
+langchain-groq
+langchain-text-splitters
 
 # ==========================================
 # RAG & VECTOR DATABASE
@@ -51,31 +49,19 @@ langchain-mistralai
 chromadb
 langchain-chroma
 langchain-huggingface
-
-# HuggingFace embeddings
 sentence-transformers
 transformers
 huggingface-hub
 
 # ==========================================
-# DOCUMENT PROCESSING & EXPORT
+# DOCUMENT PROCESSING
 # ==========================================
 
-# PDF generation
 reportlab
-
-# PDF reading (if needed)
 pypdf
-fastapi
-uvicorn[standard]
-python-multipart
-audioop-lts
 
 # ==========================================
-# UTILITIES
+# DATA PROCESSING
 # ==========================================
 
-requests
-numpy
 pandas
-tqdm

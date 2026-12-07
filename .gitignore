@@ -9,6 +9,6 @@ download/
 .venv/
 __pycache__/
 *.pyc
-
+uvicorn[standard]
 # Environment variables
 .env
