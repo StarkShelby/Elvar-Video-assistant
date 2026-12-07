@@ -1,8 +1,4 @@
-const configuredApiOrigin = import.meta.env.VITE_API_BASE_URL?.trim();
-const apiOrigin = configuredApiOrigin?.match(/^https?:\/\//)
-  ? configuredApiOrigin
-  : 'https://elvar-video-assistant.onrender.com';
-const API_BASE = apiOrigin.replace(/\/$/, '').replace(/\/api$/, '') + '/api';
+const API_BASE = 'https://elvar-video-assistant.onrender.com/api';
 
 export function getApiUrl(path) {
   return `${API_BASE}${path}`;
