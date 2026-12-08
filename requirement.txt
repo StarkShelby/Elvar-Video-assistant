@@ -9,6 +9,7 @@ uvicorn[standard]
 python-multipart
 
 # Environment variables and utilities
+httpx
 python-dotenv
 requests
 tqdm

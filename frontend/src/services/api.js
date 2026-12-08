@@ -1,4 +1,6 @@
-const API_BASE = 'https://elvar-video-assistant.onrender.com/api';
+// Authentication uses a same-origin cookie. Vercel proxies this path to Render
+// through frontend/vercel.json, so the browser always communicates with Vercel.
+const API_BASE = '/api';
 
 export function getApiUrl(path) {
   return `${API_BASE}${path}`;

@@ -57,7 +57,7 @@ def _backend_base_url(request: Request) -> str:
 
 
 def _oauth_callback_url(request: Request, provider: str) -> str:
-    base = _backend_base_url(request)
+    base = _frontend_base_url(request)
     return f"{base}/api/auth/{provider}/callback"
 
 
