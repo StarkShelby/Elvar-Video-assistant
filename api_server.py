@@ -1,3 +1,15 @@
+"""ELVAR FastAPI application.
+
+This is the main API application. It imports the router defined by auth_service.py.
+Do not put this file's application imports or `from auth_service import ...`
+inside auth_service.py; that would create a circular import.
+
+Render persistent-disk settings (example mount path /var/data):
+    ELVAR_DATA_DIR=/var/data
+    ELVAR_SESSIONS_DIR=/var/data/sessions
+    AUTH_DB_PATH=/var/data/auth.db  # consumed by auth_service.py
+"""
+
 import asyncio
 import json
 import os
@@ -27,12 +39,21 @@ from core.vector_store import build_vector_store, get_retriever
 from utils.audio_processor import chunk_audio, convert_to_wav, download_youtube_audio
 from auth_service import router as auth_router
 
+
 load_dotenv()
 
+
 ALLOWED_EXTENSIONS = {".mp4", ".mp3", ".wav", ".mov", ".m4a", ".webm", ".ogg", ".flac"}
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
-SESSIONS_ROOT = Path("download") / "sessions"
-DATA_DIR = Path("data")
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
+
+# On Render, mount a persistent disk (for example at /var/data), then set:
+# ELVAR_DATA_DIR=/var/data
+# ELVAR_SESSIONS_DIR=/var/data/sessions
+# Keep AUTH_DB_PATH in auth_service.py pointed at the same disk.
+DATA_DIR = Path(os.getenv("ELVAR_DATA_DIR", "data")).expanduser()
+SESSIONS_ROOT = Path(
+    os.getenv("ELVAR_SESSIONS_DIR", str(Path("download") / "sessions"))
+).expanduser()
 SESSIONS_FILE = DATA_DIR / "sessions.json"
 
 SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -51,12 +72,17 @@ STAGES = {
 
 app = FastAPI(title="Elvar Backend", version="1.0.0")
 
+
+# Vercel same-origin /api rewrites do not require browser CORS, but these
+# origins allow local Vite development and direct preview-domain testing.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "https://elvar-video-assistant.vercel.app",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
     ],
-    allow_origin_regex=r"https://elvar-video-assistant(?:-[a-z0-9-]+)?\.vercel\.app",
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -253,8 +279,13 @@ def home():
 def health_check():
     return {
         "status": "ok",
+        "service": "elvar-backend",
         "whisper_model": os.getenv("WHISPER_MODEL", "small"),
         "groq_configured": bool(os.getenv("GROQ_API_KEY")),
+        "storage": {
+            "data_dir_writable": os.access(DATA_DIR, os.W_OK),
+            "sessions_dir_writable": os.access(SESSIONS_ROOT, os.W_OK),
+        },
     }
 
 

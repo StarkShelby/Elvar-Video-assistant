@@ -1,3 +1,23 @@
+"""
+ELVAR authentication service.
+
+Required environment variables:
+  FRONTEND_URL=https://elvar-video-assistant.vercel.app
+  GOOGLE_CLIENT_ID=...
+  GOOGLE_CLIENT_SECRET=...
+  GITHUB_CLIENT_ID=...
+  GITHUB_CLIENT_SECRET=...
+
+Optional:
+  AUTH_DB_PATH=/var/data/auth.db   # Use a persistent Render disk mount in production.
+
+OAuth callback URLs registered with Google/GitHub must be:
+  https://elvar-video-assistant.vercel.app/api/auth/google/callback
+  https://elvar-video-assistant.vercel.app/api/auth/github/callback
+
+These callback URLs assume Vercel proxies /api/* to the Render backend.
+"""
+
 import hashlib
 import hmac
 import os
@@ -11,19 +31,32 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import APIRouter, Cookie, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, HTTPException, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 load_dotenv()
 
-DATA_DIR = Path("data")
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-AUTH_DB_PATH = DATA_DIR / "auth.db"
+SESSION_COOKIE_NAME = "elvar_session"
+OAUTH_STATE_COOKIE = "elvar_oauth_state"
+SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+OAUTH_STATE_TTL_SECONDS = 10 * 60
 
-SESSION_COOKIE_NAME = "vidora_session"
-OAUTH_STATE_COOKIE = "vidora_oauth_state"
-SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
+FRONTEND_URL = (
+    os.getenv("FRONTEND_URL", "https://elvar-video-assistant.vercel.app")
+    .strip()
+    .rstrip("/")
+)
+
+# On Render, set AUTH_DB_PATH to a file on a persistent disk, for example
+# /var/data/auth.db, and mount the disk at /var/data.
+AUTH_DB_PATH = Path(os.getenv("AUTH_DB_PATH", "data/auth.db"))
+AUTH_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+COOKIE_SECURE = (
+    os.getenv("COOKIE_SECURE", str(FRONTEND_URL.startswith("https://"))).strip().lower()
+    in {"1", "true", "yes", "on"}
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -31,39 +64,29 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 def _get_google_creds():
     client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
     client_secret = (
-        os.getenv("GOOGLE_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SESCRET") or ""
+        os.getenv("GOOGLE_CLIENT_SECRET")
+        or os.getenv("GOOGLE_CLIENT_SESCRET")  # backwards compatibility for old typo
+        or ""
     ).strip()
     return client_id, client_secret
 
 
 def _get_github_creds():
-    client_id = (os.getenv("GITHUB_CLIENT_ID") or "").strip()
-    client_secret = (os.getenv("GITHUB_CLIENT_SECRET") or "").strip()
-    return client_id, client_secret
+    return (
+        (os.getenv("GITHUB_CLIENT_ID") or "").strip(),
+        (os.getenv("GITHUB_CLIENT_SECRET") or "").strip(),
+    )
 
 
-def _frontend_base_url(request: Request) -> str:
-    configured = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
-    if configured:
-        return configured
-    return "https://elvar-video-assistant.vercel.app"
-
-
-def _backend_base_url(request: Request) -> str:
-    configured = (os.getenv("BACKEND_URL") or "").strip().rstrip("/")
-    if configured:
-        return configured
-    return "https://elvar-video-assistant.onrender.com"
-
-
-def _oauth_callback_url(request: Request, provider: str) -> str:
-    base = _frontend_base_url(request)
-    return f"{base}/api/auth/{provider}/callback"
+def _oauth_callback_url(provider: str) -> str:
+    # Vercel's /api/* rewrite must forward this path to Render.
+    return f"{FRONTEND_URL}/api/auth/{provider}/callback"
 
 
 def _db_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(AUTH_DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(str(AUTH_DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -93,28 +116,35 @@ def init_auth_db() -> None:
             )
             """
         )
-        conn.commit()
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions(user_id)"
+        )
 
 
 init_auth_db()
 
 
 def _hash_password(password: str) -> str:
-    salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000)
-    return f"{salt}:{dk.hex()}"
+    salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, 310_000
+    )
+    return f"{salt.hex()}:{derived.hex()}"
 
 
 def _verify_password(password: str, stored_hash: Optional[str]) -> bool:
     if not stored_hash or ":" not in stored_hash:
         return False
-    salt_hex, hash_hex = stored_hash.split(":", 1)
     try:
-        dk = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 200_000
+        salt_hex, expected_hex = stored_hash.split(":", 1)
+        derived = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            310_000,
         )
-        return hmac.compare_digest(dk.hex(), hash_hex)
-    except Exception:
+        return hmac.compare_digest(derived.hex(), expected_hex)
+    except (ValueError, TypeError):
         return False
 
 
@@ -132,107 +162,130 @@ def _serialize_user(row: sqlite3.Row) -> dict:
     }
 
 
-def _create_session(user_id: int, response: Response) -> None:
-    raw_token = secrets.token_urlsafe(32)
-    token_hash = _hash_token(raw_token)
-    expires_at = time.time() + SESSION_TTL_SECONDS
-
-    with _db_conn() as conn:
-        conn.execute(
-            "INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-            (token_hash, user_id, expires_at),
-        )
-        conn.commit()
-
+def _set_session_cookie(response: Response, raw_token: str) -> None:
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         httponly=True,
+        secure=COOKIE_SECURE,
         samesite="lax",
         max_age=SESSION_TTL_SECONDS,
         path="/",
     )
 
 
+def _create_session(user_id: int, response: Response) -> None:
+    raw_token = secrets.token_urlsafe(32)
+    expires_at = time.time() + SESSION_TTL_SECONDS
+    with _db_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO auth_sessions (token_hash, user_id, expires_at)
+            VALUES (?, ?, ?)
+            """,
+            (_hash_token(raw_token), user_id, expires_at),
+        )
+    _set_session_cookie(response, raw_token)
+
+
 def _get_user_from_token(raw_token: Optional[str]) -> Optional[dict]:
     if not raw_token:
         return None
-    token_hash = _hash_token(raw_token)
     now = time.time()
     with _db_conn() as conn:
         row = conn.execute(
             """
-            SELECT u.* FROM auth_sessions s
+            SELECT u.*
+            FROM auth_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
             """,
-            (token_hash, now),
+            (_hash_token(raw_token), now),
         ).fetchone()
     return _serialize_user(row) if row else None
 
 
 def _upsert_oauth_user(
-    email: str, name: str, avatar_url: Optional[str], provider: str, provider_id: str
+    email: str,
+    name: str,
+    avatar_url: Optional[str],
+    provider: str,
+    provider_id: str,
 ) -> dict:
     normalized_email = email.strip().lower()
-    now_iso = datetime.now(timezone.utc).isoformat()
+    if not normalized_email:
+        raise ValueError("OAuth provider did not return an email.")
+
+    created_at = datetime.now(timezone.utc).isoformat()
     with _db_conn() as conn:
         existing = conn.execute(
             "SELECT * FROM users WHERE email = ?", (normalized_email,)
         ).fetchone()
+
         if existing:
             conn.execute(
                 """
                 UPDATE users
-                SET name = ?, avatar_url = COALESCE(?, avatar_url), provider = ?, provider_id = ?
+                SET name = ?, avatar_url = COALESCE(?, avatar_url),
+                    provider = ?, provider_id = ?
                 WHERE id = ?
                 """,
                 (name, avatar_url, provider, provider_id, existing["id"]),
             )
-            conn.commit()
-            updated = conn.execute(
+            row = conn.execute(
                 "SELECT * FROM users WHERE id = ?", (existing["id"],)
             ).fetchone()
-            return _serialize_user(updated)
+        else:
+            cursor = conn.execute(
+                """
+                INSERT INTO users
+                    (email, name, avatar_url, password_hash, provider, provider_id, created_at)
+                VALUES (?, ?, ?, NULL, ?, ?, ?)
+                """,
+                (
+                    normalized_email,
+                    name,
+                    avatar_url,
+                    provider,
+                    provider_id,
+                    created_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
 
-        cursor = conn.execute(
-            """
-            INSERT INTO users (email, name, avatar_url, password_hash, provider, provider_id, created_at)
-            VALUES (?, ?, ?, NULL, ?, ?, ?)
-            """,
-            (normalized_email, name, avatar_url, provider, provider_id, now_iso),
-        )
-        conn.commit()
-        created = conn.execute(
-            "SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)
-        ).fetchone()
-        return _serialize_user(created)
+    return _serialize_user(row)
 
 
 class RegisterRequest(BaseModel):
-    name: str
-    email: str
-    password: str
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=256)
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=256)
 
 
 @router.get("/providers")
 def get_oauth_providers():
-    g_id, g_secret = _get_google_creds()
-    gh_id, gh_secret = _get_github_creds()
+    google_id, google_secret = _get_google_creds()
+    github_id, github_secret = _get_github_creds()
     return {
-        "google": bool(g_id and g_secret),
-        "github": bool(gh_id and gh_secret),
+        "google": bool(google_id and google_secret),
+        "github": bool(github_id and github_secret),
     }
 
 
 @router.get("/me")
-def get_current_user(vidora_session: Optional[str] = Cookie(default=None)):
-    user = _get_user_from_token(vidora_session)
+def get_current_user(
+    elvar_session: Optional[str] = Cookie(
+        default=None, alias=SESSION_COOKIE_NAME
+    ),
+):
+    user = _get_user_from_token(elvar_session)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated.")
     return {"user": user}
@@ -240,84 +293,109 @@ def get_current_user(vidora_session: Optional[str] = Cookie(default=None)):
 
 @router.post("/register")
 def register_user(payload: RegisterRequest, response: Response):
-    name = (payload.name or "").strip()
-    email = (payload.email or "").strip().lower()
-    password = payload.password or ""
+    name = payload.name.strip()
+    email = payload.email.strip().lower()
+    password = payload.password
 
     if not name:
         raise HTTPException(status_code=400, detail="Full name is required.")
-    if not email or "@" not in email:
+    if "@" not in email:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(password) < 8:
-        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
 
-    pw_hash = _hash_password(password)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    password_hash = _hash_password(password)
+    created_at = datetime.now(timezone.utc).isoformat()
 
-    with _db_conn() as conn:
-        existing = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-        if existing:
-            raise HTTPException(
-                status_code=409, detail="An account with this email already exists."
+    try:
+        with _db_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO users
+                    (email, name, avatar_url, password_hash, provider, provider_id, created_at)
+                VALUES (?, ?, NULL, ?, 'local', NULL, ?)
+                """,
+                (email, name, password_hash, created_at),
             )
-        cursor = conn.execute(
-            """
-            INSERT INTO users (email, name, avatar_url, password_hash, provider, provider_id, created_at)
-            VALUES (?, ?, NULL, ?, 'local', NULL, ?)
-            """,
-            (email, name, pw_hash, now_iso),
+            user_id = cursor.lastrowid
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
         )
-        conn.commit()
-        user_row = conn.execute(
-            "SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)
-        ).fetchone()
 
-    _create_session(user_row["id"], response)
-    return {"user": _serialize_user(user_row)}
+    _create_session(user_id, response)
+    with _db_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return {"user": _serialize_user(row)}
 
 
 @router.post("/login")
 def login_user(payload: LoginRequest, response: Response):
-    email = (payload.email or "").strip().lower()
-    password = payload.password or ""
-
-    if not email or not password:
-        raise HTTPException(status_code=400, detail="Email and password are required.")
-
+    email = payload.email.strip().lower()
     with _db_conn() as conn:
-        user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM users WHERE email = ?", (email,)
+        ).fetchone()
 
-    if not user_row:
+    if not row or not _verify_password(payload.password, row["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
-    if not user_row["password_hash"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"This account uses {user_row['provider'].title()} sign-in. Please continue with {user_row['provider'].title()}.",
-        )
-
-    if not _verify_password(password, user_row["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid email or password.")
-
-    _create_session(user_row["id"], response)
-    return {"user": _serialize_user(user_row)}
+    _create_session(row["id"], response)
+    return {"user": _serialize_user(row)}
 
 
 @router.post("/logout")
 def logout_user(
-    response: Response, vidora_session: Optional[str] = Cookie(default=None)
+    response: Response,
+    elvar_session: Optional[str] = Cookie(
+        default=None, alias=SESSION_COOKIE_NAME
+    ),
 ):
-    if vidora_session:
-        token_hash = _hash_token(vidora_session)
+    if elvar_session:
         with _db_conn() as conn:
-            conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
-            conn.commit()
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+            conn.execute(
+                "DELETE FROM auth_sessions WHERE token_hash = ?",
+                (_hash_token(elvar_session),),
+            )
+
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
     return {"status": "ok"}
 
 
+def _set_oauth_state_cookie(response: Response, state: str) -> None:
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE,
+        value=state,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        path="/",
+    )
+
+
+def _valid_oauth_state(query_state: Optional[str], cookie_state: Optional[str]) -> bool:
+    return bool(
+        query_state
+        and cookie_state
+        and hmac.compare_digest(query_state, cookie_state)
+    )
+
+
+def _signin_error(message: str) -> RedirectResponse:
+    return RedirectResponse(
+        url=f"{FRONTEND_URL}/signin?error={quote(message)}",
+        status_code=302,
+    )
+
+
 @router.get("/google/login")
-def google_login(request: Request):
+def google_login():
     client_id, client_secret = _get_google_creds()
     if not client_id or not client_secret:
         raise HTTPException(
@@ -325,12 +403,11 @@ def google_login(request: Request):
             detail="Google OAuth is not configured on the server.",
         )
 
-    state = secrets.token_urlsafe(24)
-    redirect_uri = _oauth_callback_url(request, "google")
+    state = secrets.token_urlsafe(32)
     params = urlencode(
         {
             "client_id": client_id,
-            "redirect_uri": redirect_uri,
+            "redirect_uri": _oauth_callback_url("google"),
             "response_type": "code",
             "scope": "openid email profile",
             "state": state,
@@ -338,87 +415,84 @@ def google_login(request: Request):
             "prompt": "select_account",
         }
     )
-    resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
-    resp.set_cookie(
-        key=OAUTH_STATE_COOKIE,
-        value=state,
-        httponly=True,
-        samesite="lax",
-        max_age=600,
-        path="/",
+    response = RedirectResponse(
+        url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
     )
-    return resp
+    _set_oauth_state_cookie(response, state)
+    return response
 
 
 @router.get("/google/callback")
 async def google_callback(
-    request: Request,
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
-    vidora_oauth_state: Optional[str] = Cookie(default=None),
+    elvar_oauth_state: Optional[str] = Cookie(
+        default=None, alias=OAUTH_STATE_COOKIE
+    ),
 ):
-    frontend = _frontend_base_url(request)
     if error:
-        return RedirectResponse(url=f"{frontend}/signin?error={quote(error)}")
-
-    if not code or not state or not vidora_oauth_state or not hmac.compare_digest(state, vidora_oauth_state):
-        return RedirectResponse(url=f"{frontend}/signin?error=Invalid+OAuth+state")
+        return _signin_error(error)
+    if not code or not _valid_oauth_state(state, elvar_oauth_state):
+        return _signin_error("Invalid OAuth state")
 
     client_id, client_secret = _get_google_creds()
-    redirect_uri = _oauth_callback_url(request, "google")
+    if not client_id or not client_secret:
+        return _signin_error("Google OAuth is not configured")
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            token_res = await client.post(
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            token_response = await client.post(
                 "https://oauth2.googleapis.com/token",
                 data={
                     "code": code,
                     "client_id": client_id,
                     "client_secret": client_secret,
-                    "redirect_uri": redirect_uri,
+                    "redirect_uri": _oauth_callback_url("google"),
                     "grant_type": "authorization_code",
                 },
             )
-            token_data = token_res.json()
+            token_response.raise_for_status()
+            token_data = token_response.json()
             access_token = token_data.get("access_token")
             if not access_token:
-                return RedirectResponse(
-                    url=f"{frontend}/signin?error=Failed+to+obtain+Google+access+token"
-                )
+                return _signin_error("Google did not return an access token")
 
-            profile_res = await client.get(
+            profile_response = await client.get(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-            profile = profile_res.json()
-    except Exception:
-        return RedirectResponse(url=f"{frontend}/signin?error=Google+authentication+failed")
+            profile_response.raise_for_status()
+            profile = profile_response.json()
 
-    email = profile.get("email")
-    if not email:
-        return RedirectResponse(url=f"{frontend}/signin?error=Google+did+not+return+an+email")
+        email = profile.get("email")
+        if not email or not profile.get("verified_email", False):
+            return _signin_error("Google email is missing or not verified")
 
-    name = profile.get("name") or email.split("@")[0]
-    avatar_url = profile.get("picture")
-    provider_id = str(profile.get("id") or "")
+        user = _upsert_oauth_user(
+            email=email,
+            name=profile.get("name") or email.split("@")[0],
+            avatar_url=profile.get("picture"),
+            provider="google",
+            provider_id=str(profile.get("id") or ""),
+        )
+    except (httpx.HTTPError, ValueError, KeyError):
+        return _signin_error("Google authentication failed")
 
-    user = _upsert_oauth_user(
-        email=email,
-        name=name,
-        avatar_url=avatar_url,
-        provider="google",
-        provider_id=provider_id,
+    response = RedirectResponse(url=f"{FRONTEND_URL}/", status_code=302)
+    response.delete_cookie(
+        key=OAUTH_STATE_COOKIE,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
     )
-
-    resp = RedirectResponse(url=f"{frontend}/")
-    resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/")
-    _create_session(user["id"], resp)
-    return resp
+    _create_session(user["id"], response)
+    return response
 
 
 @router.get("/github/login")
-def github_login(request: Request):
+def github_login():
     client_id, client_secret = _get_github_creds()
     if not client_id or not client_secret:
         raise HTTPException(
@@ -426,105 +500,104 @@ def github_login(request: Request):
             detail="GitHub OAuth is not configured on the server.",
         )
 
-    state = secrets.token_urlsafe(24)
-    redirect_uri = _oauth_callback_url(request, "github")
+    state = secrets.token_urlsafe(32)
     params = urlencode(
         {
             "client_id": client_id,
-            "redirect_uri": redirect_uri,
+            "redirect_uri": _oauth_callback_url("github"),
             "scope": "read:user user:email",
             "state": state,
         }
     )
-    resp = RedirectResponse(url=f"https://github.com/login/oauth/authorize?{params}")
-    resp.set_cookie(
-        key=OAUTH_STATE_COOKIE,
-        value=state,
-        httponly=True,
-        samesite="lax",
-        max_age=600,
-        path="/",
+    response = RedirectResponse(
+        url=f"https://github.com/login/oauth/authorize?{params}"
     )
-    return resp
+    _set_oauth_state_cookie(response, state)
+    return response
 
 
 @router.get("/github/callback")
 async def github_callback(
-    request: Request,
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
-    vidora_oauth_state: Optional[str] = Cookie(default=None),
+    elvar_oauth_state: Optional[str] = Cookie(
+        default=None, alias=OAUTH_STATE_COOKIE
+    ),
 ):
-    frontend = _frontend_base_url(request)
     if error:
-        return RedirectResponse(url=f"{frontend}/signin?error={quote(error)}")
-
-    if not code or not state or not vidora_oauth_state or not hmac.compare_digest(state, vidora_oauth_state):
-        return RedirectResponse(url=f"{frontend}/signin?error=Invalid+OAuth+state")
+        return _signin_error(error)
+    if not code or not _valid_oauth_state(state, elvar_oauth_state):
+        return _signin_error("Invalid OAuth state")
 
     client_id, client_secret = _get_github_creds()
-    redirect_uri = _oauth_callback_url(request, "github")
+    if not client_id or not client_secret:
+        return _signin_error("GitHub OAuth is not configured")
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            token_res = await client.post(
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            token_response = await client.post(
                 "https://github.com/login/oauth/access_token",
                 headers={"Accept": "application/json"},
                 data={
                     "client_id": client_id,
                     "client_secret": client_secret,
                     "code": code,
-                    "redirect_uri": redirect_uri,
+                    "redirect_uri": _oauth_callback_url("github"),
                 },
             )
-            token_data = token_res.json()
+            token_response.raise_for_status()
+            token_data = token_response.json()
             access_token = token_data.get("access_token")
             if not access_token:
-                return RedirectResponse(
-                    url=f"{frontend}/signin?error=Failed+to+obtain+GitHub+access+token"
-                )
+                return _signin_error("GitHub did not return an access token")
 
-            gh_headers = {
+            headers = {
                 "Authorization": f"Bearer {access_token}",
                 "Accept": "application/vnd.github+json",
             }
-            profile_res = await client.get("https://api.github.com/user", headers=gh_headers)
-            profile = profile_res.json()
+            profile_response = await client.get(
+                "https://api.github.com/user", headers=headers
+            )
+            profile_response.raise_for_status()
+            profile = profile_response.json()
 
             email = profile.get("email")
             if not email:
-                emails_res = await client.get(
-                    "https://api.github.com/user/emails", headers=gh_headers
+                emails_response = await client.get(
+                    "https://api.github.com/user/emails", headers=headers
                 )
-                if emails_res.status_code == 200:
-                    emails = emails_res.json()
-                    primary = next(
-                        (e for e in emails if e.get("primary") and e.get("verified")),
-                        None,
-                    )
-                    fallback = next((e for e in emails if e.get("verified")), None)
-                    chosen = primary or fallback or (emails[0] if emails else None)
-                    email = chosen.get("email") if chosen else None
-    except Exception:
-        return RedirectResponse(url=f"{frontend}/signin?error=GitHub+authentication+failed")
+                emails_response.raise_for_status()
+                emails = emails_response.json()
+                verified = [item for item in emails if item.get("verified")]
+                primary = next(
+                    (item for item in verified if item.get("primary")), None
+                )
+                chosen = primary or (verified[0] if verified else None)
+                email = chosen.get("email") if chosen else None
 
-    if not email:
-        return RedirectResponse(url=f"{frontend}/signin?error=GitHub+did+not+return+an+email")
+        if not email:
+            return _signin_error(
+                "GitHub did not return a verified email. Verify an email in GitHub and try again."
+            )
 
-    name = profile.get("name") or profile.get("login") or email.split("@")[0]
-    avatar_url = profile.get("avatar_url")
-    provider_id = str(profile.get("id") or "")
+        user = _upsert_oauth_user(
+            email=email,
+            name=profile.get("name") or profile.get("login") or email.split("@")[0],
+            avatar_url=profile.get("avatar_url"),
+            provider="github",
+            provider_id=str(profile.get("id") or ""),
+        )
+    except (httpx.HTTPError, ValueError, KeyError):
+        return _signin_error("GitHub authentication failed")
 
-    user = _upsert_oauth_user(
-        email=email,
-        name=name,
-        avatar_url=avatar_url,
-        provider="github",
-        provider_id=provider_id,
+    response = RedirectResponse(url=f"{FRONTEND_URL}/", status_code=302)
+    response.delete_cookie(
+        key=OAUTH_STATE_COOKIE,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
     )
-
-    resp = RedirectResponse(url=f"{frontend}/")
-    resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/")
-    _create_session(user["id"], resp)
-    return resp
+    _create_session(user["id"], response)
+    return response
