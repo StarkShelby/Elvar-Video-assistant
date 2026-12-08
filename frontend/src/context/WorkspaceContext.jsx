@@ -1,5 +1,16 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { getCurrentUser, getHealth, listSessions, logoutUser } from '../services/api';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
+import {
+  getCurrentUser,
+  getHealth,
+  listSessions,
+  logoutUser,
+} from '../services/api';
 
 const WorkspaceContext = createContext(null);
 
@@ -42,19 +53,13 @@ export function WorkspaceProvider({ children }) {
       });
       return true;
     } catch {
-      setBackendStatus((prev) => ({
-        ...prev,
-        checked: true,
-        online: false,
-      }));
+      setBackendStatus((prev) => ({ ...prev, checked: true, online: false }));
       return false;
     }
   }, []);
 
   const refreshSessions = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) {
-      setSessionsLoading(true);
-    }
+    if (!silent) setSessionsLoading(true);
     try {
       const data = await listSessions();
       setSessions(Array.isArray(data?.sessions) ? data.sessions : []);
@@ -62,37 +67,50 @@ export function WorkspaceProvider({ children }) {
       setBackendStatus((prev) => ({ ...prev, checked: true, online: true }));
     } catch (err) {
       setSessionsError(err.message || 'Failed to load sessions');
+      if (err.status === 401) setSessions([]);
     } finally {
-      if (!silent) {
-        setSessionsLoading(false);
-      }
+      if (!silent) setSessionsLoading(false);
     }
   }, []);
 
   useEffect(() => {
     refreshAuth();
     checkHealth();
-    refreshSessions();
-  }, [refreshAuth, checkHealth, refreshSessions]);
+  }, [refreshAuth, checkHealth]);
 
-  // Poll sessions if any job is queued or processing
+  // Only fetch a library after authentication has been resolved.
+  // Changing accounts triggers a fresh request for that account's videos.
   useEffect(() => {
+    if (authLoading) return;
+
+    if (!user) {
+      setSessions([]);
+      setSessionsError(null);
+      setSessionsLoading(false);
+      setChatHistoryBySession({});
+      return;
+    }
+
+    refreshSessions();
+  }, [authLoading, user, refreshSessions]);
+
+  // Poll only the authenticated user's active processing jobs.
+  useEffect(() => {
+    if (!user) return undefined;
+
     const hasActive = sessions.some(
-      (s) => s.status === 'queued' || s.status === 'processing'
+      (session) => session.status === 'queued' || session.status === 'processing'
     );
     if (!hasActive) return undefined;
 
-    const timer = setInterval(() => {
-      refreshSessions({ silent: true });
-    }, 2500);
+    const timer = setInterval(() => refreshSessions({ silent: true }), 2500);
     return () => clearInterval(timer);
-  }, [sessions, refreshSessions]);
+  }, [sessions, refreshSessions, user]);
 
-  // Global Cmd+K / Ctrl+K shortcut for search
   useEffect(() => {
-    const onKeyDown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
+    const onKeyDown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
         setSearchOpen((prev) => !prev);
       }
     };
@@ -104,9 +122,11 @@ export function WorkspaceProvider({ children }) {
     try {
       await logoutUser();
     } catch {
-      // Clear local user state even if request fails
+      // Clear local state even if the logout request fails.
     }
     setUser(null);
+    setSessions([]);
+    setChatHistoryBySession({});
   }, []);
 
   const appendChatMessages = useCallback((sessionId, newMessages) => {
@@ -155,9 +175,9 @@ export function WorkspaceProvider({ children }) {
 }
 
 export function useWorkspace() {
-  const ctx = useContext(WorkspaceContext);
-  if (!ctx) {
+  const context = useContext(WorkspaceContext);
+  if (!context) {
     throw new Error('useWorkspace must be used within a WorkspaceProvider');
   }
-  return ctx;
+  return context;
 }

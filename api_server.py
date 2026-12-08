@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pydub import AudioSegment
@@ -37,7 +37,11 @@ from core.summarize import generate_title, summarize
 from core.transcriber import transcribe_all
 from core.vector_store import build_vector_store, get_retriever
 from utils.audio_processor import chunk_audio, convert_to_wav, download_youtube_audio
-from auth_service import router as auth_router
+from auth_service import (
+    SESSION_COOKIE_NAME,
+    _get_user_from_token,
+    router as auth_router,
+)
 
 
 load_dotenv()
@@ -88,6 +92,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(auth_router)
+
+
+def require_authenticated_user(
+    elvar_session: Optional[str] = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+) -> dict:
+    """Resolve the signed-in user from the HTTP-only ELVAR session cookie."""
+    user = _get_user_from_token(elvar_session)
+    if not user:
+        raise HTTPException(status_code=401, detail="Please sign in to access your videos.")
+    return user
+
+
+def _get_owned_session(session_id: str, user: dict) -> dict:
+    """Return a session only when it belongs to the authenticated user."""
+    session = _get_session_copy(session_id)
+    # Missing owner_id means this is legacy data. Do not expose it to any account.
+    if not session or session.get("owner_id") != user.get("id"):
+        raise HTTPException(status_code=404, detail="Video session not found.")
+    return session
 
 _store_lock = threading.Lock()
 _sessions: Dict[str, dict] = {}
@@ -291,9 +314,12 @@ def health_check():
 
 
 @app.get("/api/sessions")
-def list_sessions():
+def list_sessions(current_user: dict = Depends(require_authenticated_user)):
     with _store_lock:
-        items = list(_sessions.values())
+        items = [
+            item.copy() for item in _sessions.values()
+            if item.get("owner_id") == current_user["id"]
+        ]
 
     items.sort(key=lambda s: s.get("created_ts", 0), reverse=True)
     summary_list = []
@@ -318,6 +344,7 @@ def list_sessions():
 
 @app.post("/api/process")
 async def process_video(
+    current_user: dict = Depends(require_authenticated_user),
     youtube_url: Optional[str] = Form(default=None),
     language: str = Form(default="english"),
     file: Optional[UploadFile] = File(default=None),
@@ -395,6 +422,7 @@ async def process_video(
     now = time.time()
     session_record = {
         "session_id": session_id,
+        "owner_id": current_user["id"],
         "status": "queued",
         "stage": 1,
         "stage_label": STAGES[1],
@@ -428,10 +456,11 @@ async def process_video(
 
 
 @app.get("/api/process/{session_id}/status")
-def get_process_status(session_id: str):
-    session = _get_session_copy(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Processing session not found.")
+def get_process_status(
+    session_id: str,
+    current_user: dict = Depends(require_authenticated_user),
+):
+    session = _get_owned_session(session_id, current_user)
 
     end_time = session.get("finished_at") or time.time()
     elapsed = max(0.0, round(end_time - session.get("started_at", end_time), 1))
@@ -452,10 +481,11 @@ def get_process_status(session_id: str):
 
 
 @app.get("/api/process/{session_id}/results")
-def get_process_results(session_id: str):
-    session = _get_session_copy(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
+def get_process_results(
+    session_id: str,
+    current_user: dict = Depends(require_authenticated_user),
+):
+    session = _get_owned_session(session_id, current_user)
 
     if session["status"] == "failed":
         raise HTTPException(
@@ -487,14 +517,16 @@ def get_process_results(session_id: str):
 
 
 @app.post("/api/chat/{session_id}")
-async def chat_with_video(session_id: str, payload: ChatRequest):
+async def chat_with_video(
+    session_id: str,
+    payload: ChatRequest,
+    current_user: dict = Depends(require_authenticated_user),
+):
     question = (payload.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    session = _get_session_copy(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Video session not found.")
+    session = _get_owned_session(session_id, current_user)
 
     if session["status"] != "completed":
         raise HTTPException(
