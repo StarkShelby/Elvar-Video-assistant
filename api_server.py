@@ -1,14 +1,5 @@
-"""ELVAR FastAPI application.
-
-This is the main API application. It imports the router defined by auth_service.py.
-Do not put this file's application imports or `from auth_service import ...`
-inside auth_service.py; that would create a circular import.
-
-Render persistent-disk settings (example mount path /var/data):
-    ELVAR_DATA_DIR=/var/data
-    ELVAR_SESSIONS_DIR=/var/data/sessions
-    AUTH_DB_PATH=/var/data/auth.db  # consumed by auth_service.py
-"""
+"""ELVAR FastAPI backend. Single active media job per process for RAM/TPM protection."""
+from __future__ import annotations
 
 import asyncio
 import json
@@ -27,42 +18,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pydub import AudioSegment
 
-from core.extractor import (
-    extract_action_items,
-    extract_key_decisions,
-    extract_questions,
-)
+from auth_service import SESSION_COOKIE_NAME, _get_user_from_token, router as auth_router
+from core.extractor import extract_all_insights
 from core.rag_engine import ask_question, create_rag_chain, load_rag_chain
 from core.summarize import generate_title, summarize
 from core.transcriber import transcribe_all
 from core.vector_store import build_vector_store, get_retriever
 from utils.audio_processor import chunk_audio, convert_to_wav
 from utils.supadata_client import fetch_youtube_transcript, is_youtube_url
-from auth_service import (
-    SESSION_COOKIE_NAME,
-    _get_user_from_token,
-    router as auth_router,
-)
-
 
 load_dotenv()
 
-
 ALLOWED_EXTENSIONS = {".mp4", ".mp3", ".wav", ".mov", ".m4a", ".webm", ".ogg", ".flac"}
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
+MAX_ACTIVE_JOBS = 1  # Increase only after measuring Render RAM and provider quotas.
 
-# On Render, mount a persistent disk (for example at /var/data), then set:
-# ELVAR_DATA_DIR=/var/data
-# ELVAR_SESSIONS_DIR=/var/data/sessions
-# Keep AUTH_DB_PATH in auth_service.py pointed at the same disk.
 DATA_DIR = Path(os.getenv("ELVAR_DATA_DIR", "data")).expanduser()
-SESSIONS_ROOT = Path(
-    os.getenv("ELVAR_SESSIONS_DIR", str(Path("download") / "sessions"))
-).expanduser()
+SESSIONS_ROOT = Path(os.getenv("ELVAR_SESSIONS_DIR", "download/sessions")).expanduser()
 SESSIONS_FILE = DATA_DIR / "sessions.json"
-
-SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
 
 STAGES = {
     1: "Downloading media",
@@ -75,11 +50,7 @@ STAGES = {
     8: "Completed",
 }
 
-app = FastAPI(title="Elvar Backend", version="1.0.0")
-
-
-# Vercel same-origin /api rewrites do not require browser CORS, but these
-# origins allow local Vite development and direct preview-domain testing.
+app = FastAPI(title="Elvar Backend", version="1.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -94,57 +65,48 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 
+_store_lock = threading.RLock()
+_sessions: Dict[str, dict] = {}
+_rag_chains: Dict[str, object] = {}
+_job_slot = threading.BoundedSemaphore(MAX_ACTIVE_JOBS)
+
 
 def require_authenticated_user(
     elvar_session: Optional[str] = Cookie(default=None, alias=SESSION_COOKIE_NAME),
 ) -> dict:
-    """Resolve the signed-in user from the HTTP-only ELVAR session cookie."""
     user = _get_user_from_token(elvar_session)
     if not user:
         raise HTTPException(status_code=401, detail="Please sign in to access your videos.")
     return user
 
 
-def _get_owned_session(session_id: str, user: dict) -> dict:
-    """Return a session only when it belongs to the authenticated user."""
-    session = _get_session_copy(session_id)
-    # Missing owner_id means this is legacy data. Do not expose it to any account.
-    if not session or session.get("owner_id") != user.get("id"):
-        raise HTTPException(status_code=404, detail="Video session not found.")
-    return session
+def _persist_sessions() -> None:
+    try:
+        temp = SESSIONS_FILE.with_suffix(".tmp")
+        with temp.open("w", encoding="utf-8") as stream:
+            json.dump(_sessions, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.replace(SESSIONS_FILE)
+    except OSError as exc:
+        print(f"Session persistence warning: {exc}")
 
-_store_lock = threading.Lock()
-_sessions: Dict[str, dict] = {}
-_rag_chains: Dict[str, object] = {}
 
-
-def _load_persisted_sessions() -> None:
+def _load_sessions() -> None:
     if not SESSIONS_FILE.exists():
         return
     try:
-        raw = json.loads(SESSIONS_FILE.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            for sid, item in raw.items():
-                if isinstance(item, dict):
-                    # Mark any interrupted in-flight job from a previous run as failed
-                    if item.get("status") in {"queued", "processing"}:
-                        item["status"] = "failed"
-                        item["error"] = "Server restarted before processing finished."
-                    _sessions[sid] = item
-    except Exception:
-        pass
-
-
-def _persist_sessions() -> None:
-    try:
-        tmp_path = SESSIONS_FILE.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(_sessions, indent=2), encoding="utf-8")
-        tmp_path.replace(SESSIONS_FILE)
-    except Exception:
-        pass
-
-
-_load_persisted_sessions()
+        saved = json.loads(SESSIONS_FILE.read_text(encoding="utf-8"))
+        if isinstance(saved, dict):
+            for sid, item in saved.items():
+                if not isinstance(item, dict):
+                    continue
+                if item.get("status") in {"queued", "processing"}:
+                    item["status"] = "failed"
+                    item["error"] = "Server restarted before processing finished. Please submit again."
+                _sessions[sid] = item
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Could not restore sessions: {exc}")
 
 
 def _update_session(session_id: str, **fields) -> None:
@@ -154,146 +116,119 @@ def _update_session(session_id: str, **fields) -> None:
             _persist_sessions()
 
 
-def _get_session_copy(session_id: str) -> Optional[dict]:
+def _owned_session(session_id: str, user: dict) -> dict:
     with _store_lock:
-        session = _sessions.get(session_id)
-        return dict(session) if session else None
+        item = _sessions.get(session_id)
+        item = dict(item) if item else None
+    if not item or item.get("owner_id") != user.get("id"):
+        raise HTTPException(status_code=404, detail="Video session not found.")
+    return item
 
 
-def _run_video_pipeline(
-    session_id: str,
-    source_type: str,
-    source_value: str,
-    language: str,
-) -> None:
-    session_dir = str(SESSIONS_ROOT / session_id)
-    os.makedirs(session_dir, exist_ok=True)
+def _run_video_pipeline(session_id: str, source_type: str, source_value: str, language: str) -> None:
+    session_dir = SESSIONS_ROOT / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
     collection_name = f"vidora_{session_id}"
 
     try:
         if source_type == "youtube":
             _update_session(
-                session_id,
-                status="processing",
-                stage=1,
+                session_id, status="processing", stage=1,
                 stage_label="Fetching transcript",
-                stage_detail="Fetching the video transcript from Supadata...",
+                stage_detail="Fetching transcript from Supadata...",
             )
-            transcript, duration_seconds = fetch_youtube_transcript(
-                source_value, language=language
-            )
-            _update_session(session_id, duration_seconds=duration_seconds)
+            transcript, duration = fetch_youtube_transcript(source_value, language=language)
+            _update_session(session_id, duration_seconds=duration)
         else:
-            # Uploaded media still follows the local audio extraction pipeline.
             _update_session(
-                session_id,
-                status="processing",
-                stage=1,
-                stage_label=STAGES[1],
-                stage_detail="Validating uploaded media file...",
+                session_id, status="processing", stage=1,
+                stage_label=STAGES[1], stage_detail="Validating uploaded media...",
             )
-            wav_path = source_value
             _update_session(
-                session_id,
-                stage=2,
-                stage_label=STAGES[2],
-                stage_detail="Converting audio to 16kHz mono WAV and splitting into chunks...",
+                session_id, stage=2, stage_label=STAGES[2],
+                stage_detail="Converting media to mono 16kHz WAV...",
             )
-            wav_path = convert_to_wav(wav_path)
-
-            audio_seg = AudioSegment.from_wav(wav_path)
-            duration_seconds = round(len(audio_seg) / 1000.0, 2)
+            wav_path = convert_to_wav(source_value)
+            audio = AudioSegment.from_wav(wav_path)
+            duration = round(len(audio) / 1000, 2)
+            del audio
             chunks = chunk_audio(wav_path)
-            _update_session(session_id, duration_seconds=duration_seconds)
-
-            # Stage 3: Transcribing uploaded media with Whisper
+            _update_session(session_id, duration_seconds=duration)
             _update_session(
-                session_id,
-                stage=3,
-                stage_label=STAGES[3],
-                stage_detail=f"Transcribing {len(chunks)} audio chunk(s) with OpenAI Whisper...",
+                session_id, stage=3, stage_label=STAGES[3],
+                stage_detail=f"Transcribing {len(chunks)} audio chunk(s) with Whisper...",
             )
             transcript = transcribe_all(chunks, language=language)
+            for path in chunks:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         if not transcript or not transcript.strip():
             raise RuntimeError("No transcript was produced for this media.")
 
-        # Stage 4: Generating title & summary with Groq
         _update_session(
-            session_id,
-            stage=4,
-            stage_label=STAGES[4],
-            stage_detail="Generating title and executive summary via Groq...",
+            session_id, stage=4, stage_label=STAGES[4],
+            stage_detail="Generating title and executive summary...",
         )
         title = generate_title(transcript)
         summary = summarize(transcript)
         _update_session(session_id, title=title)
 
-        # Stage 5: Extracting insights
         _update_session(
-            session_id,
-            stage=5,
-            stage_label=STAGES[5],
-            stage_detail="Extracting action items, key decisions, and open questions...",
+            session_id, stage=5, stage_label=STAGES[5],
+            stage_detail="Extracting action items, decisions and open questions in one LLM request...",
         )
-        action_items = extract_action_items(transcript)
-        key_decisions = extract_key_decisions(transcript)
-        open_questions = extract_questions(transcript)
+        insights = extract_all_insights(transcript)
 
-        # Stage 6: Creating vector embeddings
         _update_session(
-            session_id,
-            stage=6,
-            stage_label=STAGES[6],
-            stage_detail="Generating HuggingFace vector embeddings for transcript chunks...",
+            session_id, stage=6, stage_label=STAGES[6],
+            stage_detail="Generating transcript embeddings with the cached Hugging Face model...",
         )
         vector_store = build_vector_store(transcript, collection_name=collection_name)
 
-        # Stage 7: Building searchable knowledge base
         _update_session(
-            session_id,
-            stage=7,
-            stage_label=STAGES[7],
-            stage_detail="Configuring session-isolated ChromaDB RAG retriever...",
+            session_id, stage=7, stage_label=STAGES[7],
+            stage_detail="Configuring session-isolated ChromaDB retriever...",
         )
         retriever = get_retriever(vector_store, k=4)
-        rag_chain = create_rag_chain(retriever)
+        chain = create_rag_chain(retriever)
         with _store_lock:
-            _rag_chains[session_id] = rag_chain
+            _rag_chains[session_id] = chain
 
-        # Stage 8: Completed
         _update_session(
-            session_id,
-            status="completed",
-            stage=8,
-            stage_label=STAGES[8],
-            stage_detail="All insights and RAG chat are ready.",
-            progress=100,
+            session_id, status="completed", stage=8, stage_label=STAGES[8],
+            stage_detail="All insights and RAG chat are ready.", progress=100,
             finished_at=time.time(),
             results={
                 "title": title,
                 "transcript": transcript,
                 "summary": summary,
-                "action_items": action_items,
-                "key_decisions": key_decisions,
-                "open_questions": open_questions,
+                "action_items": insights["action_items"],
+                "key_decisions": insights["key_decisions"],
+                "open_questions": insights["open_questions"],
             },
         )
     except Exception as exc:
+        print(f"ELVAR job {session_id} failed: {type(exc).__name__}: {exc}")
         _update_session(
-            session_id,
-            status="failed",
-            error=str(exc) or "An unexpected error occurred during video processing.",
+            session_id, status="failed",
+            error=str(exc) or "An unexpected error occurred during processing.",
             finished_at=time.time(),
         )
+    finally:
+        _job_slot.release()
 
 
 class ChatRequest(BaseModel):
     question: str
 
+
 @app.get("/")
 def home():
     return {"message": "Welcome to ELVAR API"}
+
 
 @app.get("/api/health")
 def health_check():
@@ -301,7 +236,10 @@ def health_check():
         "status": "ok",
         "service": "elvar-backend",
         "whisper_model": os.getenv("WHISPER_MODEL", "small"),
+        "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
         "groq_configured": bool(os.getenv("GROQ_API_KEY")),
+        "supadata_configured": bool(os.getenv("SUPADATA_API_KEY")),
+        "active_job_limit": MAX_ACTIVE_JOBS,
         "storage": {
             "data_dir_writable": os.access(DATA_DIR, os.W_OK),
             "sessions_dir_writable": os.access(SESSIONS_ROOT, os.W_OK),
@@ -309,34 +247,18 @@ def health_check():
     }
 
 
-
 @app.get("/api/sessions")
 def list_sessions(current_user: dict = Depends(require_authenticated_user)):
     with _store_lock:
-        items = [
-            item.copy() for item in _sessions.values()
-            if item.get("owner_id") == current_user["id"]
-        ]
-
-    items.sort(key=lambda s: s.get("created_ts", 0), reverse=True)
-    summary_list = []
-    for item in items:
-        summary_list.append(
-            {
-                "session_id": item["session_id"],
-                "status": item["status"],
-                "stage": item["stage"],
-                "stage_label": item["stage_label"],
-                "title": item.get("title") or item.get("source_label"),
-                "source_type": item.get("source_type"),
-                "source_label": item.get("source_label"),
-                "language": item.get("language", "english"),
-                "duration_seconds": item.get("duration_seconds"),
-                "created_at": item.get("created_at"),
-                "error": item.get("error"),
-            }
-        )
-    return {"sessions": summary_list}
+        items = [dict(x) for x in _sessions.values() if x.get("owner_id") == current_user["id"]]
+    items.sort(key=lambda x: x.get("created_ts", 0), reverse=True)
+    return {"sessions": [{
+        "session_id": x["session_id"], "status": x["status"], "stage": x["stage"],
+        "stage_label": x["stage_label"], "title": x.get("title") or x.get("source_label"),
+        "source_type": x.get("source_type"), "source_label": x.get("source_label"),
+        "language": x.get("language", "english"), "duration_seconds": x.get("duration_seconds"),
+        "created_at": x.get("created_at"), "error": x.get("error"),
+    } for x in items]}
 
 
 @app.post("/api/process")
@@ -346,215 +268,129 @@ async def process_video(
     language: str = Form(default="english"),
     file: Optional[UploadFile] = File(default=None),
 ):
-    normalized_lang = (language or "english").strip().lower()
-    if normalized_lang not in {"english", "hinglish"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Language must be 'english' or 'hinglish'.",
-        )
-
+    lang = (language or "english").strip().lower()
+    if lang not in {"english", "hinglish"}:
+        raise HTTPException(status_code=400, detail="Language must be 'english' or 'hinglish'.")
     has_file = file is not None and bool(file.filename)
-    cleaned_url = (youtube_url or "").strip()
-    has_url = bool(cleaned_url)
-
-    if not has_file and not has_url:
+    url = (youtube_url or "").strip()
+    if has_file == bool(url):
+        raise HTTPException(status_code=400, detail="Provide either one YouTube URL or one media file.")
+    if not _job_slot.acquire(blocking=False):
         raise HTTPException(
-            status_code=400,
-            detail="Provide either a YouTube URL or an audio/video file.",
+            status_code=429,
+            detail="ELVAR is processing another video. Please try again after it finishes.",
+            headers={"Retry-After": "30"},
         )
 
-    session_id = uuid.uuid4().hex[:12]
-    session_dir = SESSIONS_ROOT / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
+    sid = uuid.uuid4().hex[:12]
+    folder = SESSIONS_ROOT / sid
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        if has_file:
+            extension = Path(file.filename).suffix.lower()
+            if extension not in ALLOWED_EXTENSIONS:
+                raise HTTPException(status_code=400, detail=f"Unsupported file format: {extension}")
+            filename = Path(file.filename).name
+            destination = folder / filename
+            total = 0
+            try:
+                with destination.open("wb") as out:
+                    while True:
+                        part = await file.read(1024 * 1024)
+                        if not part:
+                            break
+                        total += len(part)
+                        if total > MAX_UPLOAD_BYTES:
+                            raise HTTPException(status_code=413, detail="Uploaded file exceeds configured size limit.")
+                        out.write(part)
+            finally:
+                await file.close()
+            source_type, source_value, source_label = "file", str(destination), filename
+        else:
+            if not is_youtube_url(url):
+                raise HTTPException(status_code=400, detail="Provide a valid YouTube video URL.")
+            source_type, source_value, source_label = "youtube", url, url
 
-    if has_file:
-        ext = Path(file.filename).suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file format '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-            )
+        now = time.time()
+        with _store_lock:
+            _sessions[sid] = {
+                "session_id": sid, "owner_id": current_user["id"], "status": "queued",
+                "stage": 1, "stage_label": STAGES[1], "stage_detail": "Queued for processing...",
+                "progress": None, "error": None, "title": None,
+                "source_type": source_type, "source_label": source_label, "language": lang,
+                "duration_seconds": None, "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_ts": now, "started_at": now, "finished_at": None, "results": None,
+            }
+            _persist_sessions()
 
-        safe_name = Path(file.filename).name
-        dest_path = session_dir / safe_name
-        total_bytes = 0
-
-        try:
-            with dest_path.open("wb") as out:
-                while True:
-                    chunk = await file.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total_bytes += len(chunk)
-                    if total_bytes > MAX_UPLOAD_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="Uploaded file exceeds the 2 GB limit.",
-                        )
-                    out.write(chunk)
-        except HTTPException:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            raise
-        except Exception:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            raise HTTPException(status_code=500, detail="Failed to save uploaded file.")
-        finally:
-            await file.close()
-
-        source_type = "file"
-        source_value = str(dest_path)
-        source_label = safe_name
-    else:
-        if not is_youtube_url(cleaned_url):
-            shutil.rmtree(session_dir, ignore_errors=True)
-            raise HTTPException(
-                status_code=400,
-                detail="Provide a valid YouTube video URL.",
-            )
-        source_type = "youtube"
-        source_value = cleaned_url
-        source_label = cleaned_url
-
-    now = time.time()
-    session_record = {
-        "session_id": session_id,
-        "owner_id": current_user["id"],
-        "status": "queued",
-        "stage": 1,
-        "stage_label": STAGES[1],
-        "stage_detail": "Queued for processing...",
-        "progress": None,
-        "error": None,
-        "title": None,
-        "source_type": source_type,
-        "source_label": source_label,
-        "language": normalized_lang,
-        "duration_seconds": None,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "created_ts": now,
-        "started_at": now,
-        "finished_at": None,
-        "results": None,
-    }
-
-    with _store_lock:
-        _sessions[session_id] = session_record
-        _persist_sessions()
-
-    worker = threading.Thread(
-        target=_run_video_pipeline,
-        args=(session_id, source_type, source_value, normalized_lang),
-        daemon=True,
-    )
-    worker.start()
-
-    return {"session_id": session_id, "status": "queued"}
+        worker = threading.Thread(
+            target=_run_video_pipeline, args=(sid, source_type, source_value, lang),
+            daemon=True, name=f"elvar-{sid}",
+        )
+        worker.start()
+        return {"session_id": sid, "status": "queued"}
+    except Exception:
+        _job_slot.release()
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
 
 
 @app.get("/api/process/{session_id}/status")
-def get_process_status(
-    session_id: str,
-    current_user: dict = Depends(require_authenticated_user),
-):
-    session = _get_owned_session(session_id, current_user)
-
-    end_time = session.get("finished_at") or time.time()
-    elapsed = max(0.0, round(end_time - session.get("started_at", end_time), 1))
-
+def get_process_status(session_id: str, current_user: dict = Depends(require_authenticated_user)):
+    item = _owned_session(session_id, current_user)
+    end = item.get("finished_at") or time.time()
     return {
-        "session_id": session["session_id"],
-        "status": session["status"],
-        "stage": session["stage"],
-        "stage_label": session["stage_label"],
-        "stage_detail": session.get("stage_detail"),
-        "progress": session.get("progress"),
-        "error": session.get("error"),
-        "title": session.get("title"),
-        "source_type": session.get("source_type"),
-        "source_label": session.get("source_label"),
-        "elapsed_seconds": elapsed,
+        "session_id": item["session_id"], "status": item["status"], "stage": item["stage"],
+        "stage_label": item["stage_label"], "stage_detail": item.get("stage_detail"),
+        "progress": item.get("progress"), "error": item.get("error"), "title": item.get("title"),
+        "source_type": item.get("source_type"), "source_label": item.get("source_label"),
+        "elapsed_seconds": max(0, round(end - item.get("started_at", end), 1)),
     }
 
 
 @app.get("/api/process/{session_id}/results")
-def get_process_results(
-    session_id: str,
-    current_user: dict = Depends(require_authenticated_user),
-):
-    session = _get_owned_session(session_id, current_user)
-
-    if session["status"] == "failed":
-        raise HTTPException(
-            status_code=409,
-            detail=session.get("error") or "Video processing failed.",
-        )
-
-    if session["status"] != "completed" or not session.get("results"):
-        raise HTTPException(
-            status_code=409,
-            detail="Video processing is still in progress.",
-        )
-
-    results = session["results"]
+def get_process_results(session_id: str, current_user: dict = Depends(require_authenticated_user)):
+    item = _owned_session(session_id, current_user)
+    if item["status"] == "failed":
+        raise HTTPException(status_code=409, detail=item.get("error") or "Video processing failed.")
+    if item["status"] != "completed" or not item.get("results"):
+        raise HTTPException(status_code=409, detail="Video processing is still in progress.")
+    result = item["results"]
     return {
-        "session_id": session["session_id"],
-        "title": results["title"],
-        "transcript": results["transcript"],
-        "summary": results["summary"],
-        "action_items": results["action_items"],
-        "key_decisions": results["key_decisions"],
-        "open_questions": results["open_questions"],
-        "source_type": session.get("source_type"),
-        "source_label": session.get("source_label"),
-        "language": session.get("language", "english"),
-        "created_at": session.get("created_at"),
-        "duration_seconds": session.get("duration_seconds"),
+        "session_id": item["session_id"], **result,
+        "source_type": item.get("source_type"), "source_label": item.get("source_label"),
+        "language": item.get("language", "english"), "created_at": item.get("created_at"),
+        "duration_seconds": item.get("duration_seconds"),
     }
 
 
 @app.post("/api/chat/{session_id}")
 async def chat_with_video(
-    session_id: str,
-    payload: ChatRequest,
+    session_id: str, payload: ChatRequest,
     current_user: dict = Depends(require_authenticated_user),
 ):
     question = (payload.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
-
-    session = _get_owned_session(session_id, current_user)
-
-    if session["status"] != "completed":
-        raise HTTPException(
-            status_code=409,
-            detail="Video must finish processing before chatting.",
-        )
-
+    item = _owned_session(session_id, current_user)
+    if item["status"] != "completed":
+        raise HTTPException(status_code=409, detail="Video must finish processing before chatting.")
     with _store_lock:
-        rag_chain = _rag_chains.get(session_id)
-
-    if rag_chain is None:
+        chain = _rag_chains.get(session_id)
+    if chain is None:
         try:
-            rag_chain = await asyncio.to_thread(
-                load_rag_chain, f"vidora_{session_id}"
-            )
+            chain = await asyncio.to_thread(load_rag_chain, f"vidora_{session_id}")
             with _store_lock:
-                _rag_chains[session_id] = rag_chain
-        except Exception:
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to load vector store for this video session.",
-            )
-
-    start = time.time()
+                _rag_chains[session_id] = chain
+        except Exception as exc:
+            print(f"Could not load RAG chain: {exc}")
+            raise HTTPException(status_code=500, detail="Failed to load vector store for this session.")
+    started = time.time()
     try:
-        answer = await asyncio.to_thread(ask_question, rag_chain, question)
-    except Exception:
-        raise HTTPException(
-            status_code=502,
-            detail="Failed to generate an answer from the AI model.",
-        )
+        answer = await asyncio.to_thread(ask_question, chain, question)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc) or "AI answer generation failed.")
+    return {"answer": answer, "elapsed_seconds": round(time.time() - started, 2)}
 
-    elapsed = round(time.time() - start, 2)
-    return {"answer": answer, "elapsed_seconds": elapsed}
+
+_load_sessions()

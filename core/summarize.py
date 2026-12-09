@@ -1,89 +1,52 @@
-
+"""Bounded, sequential transcript summarization."""
 import os
 from dotenv import load_dotenv
-
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from core.llm_utils import get_llm, invoke_with_retry
 
 load_dotenv()
+CHUNK_SIZE = max(3000, int(os.getenv("SUMMARY_CHUNK_SIZE", "10000")))
+CHUNK_OVERLAP = max(0, int(os.getenv("SUMMARY_CHUNK_OVERLAP", "300")))
 
-
-def get_llm():
-    return ChatGroq(
-        model="openai/gpt-oss-20b",
-        groq_api_key=os.getenv("GROQ_API_KEY"),
-        temperature=0.3,
-        max_retries=2,
-        timeout=60
-    )
-
-
-def split_transcript(transcript: str) -> list:
+def split_transcript(transcript: str) -> list[str]:
+    if not transcript or not transcript.strip():
+        raise ValueError("A non-empty transcript is required.")
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=3000,
-        chunk_overlap=200
-    )
-
+        chunk_size=CHUNK_SIZE, chunk_overlap=min(CHUNK_OVERLAP, CHUNK_SIZE // 5),
+        separators=["\n\n", "\n", ". ", " ", ""])
     return splitter.split_text(transcript)
 
+def generate_title(transcript: str) -> str:
+    if not transcript or not transcript.strip():
+        raise ValueError("A non-empty transcript is required.")
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", "Create a descriptive title of at most 8 words. Return only the title; do not invent details."),
+        ("human", "Transcript excerpt:\n{text}")])
+    chain = prompt | get_llm(temperature=.2, max_tokens=80) | StrOutputParser()
+    title = invoke_with_retry(chain, {"text": transcript[:5000]}, "Title generation")
+    return title.strip().strip('"')[:120] or "Untitled video"
 
 def summarize(transcript: str) -> str:
-    llm = get_llm()
-
-    # Step 1: Map - summarize individual chunks
-    map_prompt = ChatPromptTemplate.from_messages([
-        (
-            "system",
-            "Summarize this portion of the meeting transcript concisely."
-        ),
-        ("human", "{text}")
-    ])
-
-    map_chain = map_prompt | llm | StrOutputParser()
-
     chunks = split_transcript(transcript)
-
-    chunk_summaries = []
-
-    for i, chunk in enumerate(chunks):
-        print(f"Summarizing chunk {i + 1}/{len(chunks)}")
-
-        summary = map_chain.invoke({"text": chunk})
-        chunk_summaries.append(summary)
-
-    # Step 2: Combine partial summaries
-    combined_summary = "\n\n".join(chunk_summaries)
-
-    combined_prompt = ChatPromptTemplate.from_messages([
-        (
-            "system",
-            "You are an expert meeting summarizer. Combine these partial "
-            "summaries into one final professional meeting summary "
-            "in clear, well-organized bullet points."
-        ),
-        ("human", "{text}")
-    ])
-
-    combined_chain = combined_prompt | llm | StrOutputParser()
-
-    return combined_chain.invoke({"text": combined_summary})
-
-
-def generate_title(transcript: str) -> str:
-    llm = get_llm()
-
-    title_prompt = ChatPromptTemplate.from_messages([
-        (
-            "system",
-            "Based on the meeting transcript, generate a short "
-            "professional meeting title (maximum 8 words). "
-            "Only return the title, nothing else."
-        ),
-        ("human", "{text}")
-    ])
-
-    title_chain = title_prompt | llm | StrOutputParser()
-
-    return title_chain.invoke({"text": transcript[:2000]})
+    llm = get_llm(temperature=.2, max_tokens=500)
+    map_prompt = ChatPromptTemplate.from_messages([
+        ("system", "Summarize this transcript segment in concise factual bullets. Preserve names, decisions, dates and important details. Do not add facts."),
+        ("human", "{text}")])
+    map_chain = map_prompt | llm | StrOutputParser()
+    partials = []
+    for i, chunk in enumerate(chunks, 1):
+        print(f"Summarizing transcript segment {i}/{len(chunks)}")
+        partials.append(invoke_with_retry(map_chain, {"text": chunk}, f"Summary segment {i}"))
+    combined = "\n\n".join(x for x in partials if x)
+    if len(combined) > 24000:
+        pieces = RecursiveCharacterTextSplitter(chunk_size=12000, chunk_overlap=200).split_text(combined)
+        combined = "\n\n".join(invoke_with_retry(
+            map_chain, {"text": p}, f"Summary consolidation {i}")
+            for i, p in enumerate(pieces, 1))
+    reduce_prompt = ChatPromptTemplate.from_messages([
+        ("system", "Combine these partial summaries into one concise executive summary with clear headings and bullets. Preserve facts; do not invent details."),
+        ("human", "{text}")])
+    reduce_chain = reduce_prompt | get_llm(temperature=.2, max_tokens=1000) | StrOutputParser()
+    return invoke_with_retry(reduce_chain, {"text": combined[:24000]}, "Final summary")
