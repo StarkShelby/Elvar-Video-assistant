@@ -1,4 +1,4 @@
-"""Audio download, normalization, and chunking utilities for ELVAR."""
+"""Audio conversion, normalization, and chunking utilities for ELVAR."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-import yt_dlp
 from pydub import AudioSegment
 
 
@@ -25,71 +24,6 @@ class AudioProcessingError(RuntimeError):
 def _is_http_url(value: str) -> bool:
     parsed = urlparse(value.strip())
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
-
-
-def download_youtube_audio(url: str, output_dir: str | os.PathLike = DOWNLOAD_DIRECTORY) -> str:
-    """Download a video's best available audio and convert it to WAV.
-
-    YouTube may reject requests from cloud/server IPs or require verification.
-    Those failures are intentionally surfaced to the API layer; this function
-    does not attempt to bypass YouTube access controls.
-    """
-    if not _is_http_url(url):
-        raise AudioProcessingError("Please provide a valid http/https video URL.")
-
-    destination = Path(output_dir)
-    destination.mkdir(parents=True, exist_ok=True)
-
-    # Use the video ID rather than its title to avoid unsafe filenames and
-    # collisions between videos with identical titles.
-    output_template = str(destination / "%(id)s.%(ext)s")
-    ydl_opts = {
-        "format": "bestaudio/best",
-        "outtmpl": output_template,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": False,
-        "noprogress": True,
-        "socket_timeout": 30,
-        "retries": 3,
-        "fragment_retries": 3,
-        "extractor_retries": 2,
-        "postprocessors": [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "wav",
-            }
-        ],
-    }
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url.strip(), download=True)
-            if not info:
-                raise AudioProcessingError("The video downloader returned no video information.")
-
-            # prepare_filename() gives the pre-postprocessor extension.
-            prepared_path = Path(ydl.prepare_filename(info))
-            wav_path = prepared_path.with_suffix(".wav")
-
-        if not wav_path.is_file() or wav_path.stat().st_size == 0:
-            raise AudioProcessingError(
-                "The video audio was downloaded, but the WAV output was not created. "
-                "Check that FFmpeg is installed on the backend."
-            )
-        return str(wav_path)
-
-    except AudioProcessingError:
-        raise
-    except Exception as exc:
-        message = str(exc)
-        if "Sign in to confirm" in message or "not a bot" in message.lower():
-            raise AudioProcessingError(
-                "YouTube blocked this server request and asked for sign-in verification. "
-                "This can happen on cloud hosting. Please upload the video/audio file "
-                "directly, or try the URL again later."
-            ) from exc
-        raise AudioProcessingError(f"Could not download audio from this URL: {message}") from exc
 
 
 def convert_to_wav(
@@ -167,13 +101,14 @@ def chunk_audio(
 
 
 def process_input(source: str, output_dir: str | os.PathLike = DOWNLOAD_DIRECTORY) -> list[str]:
-    """Prepare a URL or local uploaded file and return ordered WAV chunk paths."""
+    """Prepare uploaded audio/video and return ordered WAV chunk paths."""
     if _is_http_url(source):
-        print("Detected video URL. Downloading audio...")
-        wav_path = download_youtube_audio(source, output_dir=output_dir)
-    else:
-        print("Detected uploaded file. Converting to WAV...")
-        wav_path = convert_to_wav(source, output_dir=output_dir)
+        raise AudioProcessingError(
+            "Remote video URLs must be transcribed with the Supadata transcript client."
+        )
+
+    print("Detected uploaded file. Converting to WAV...")
+    wav_path = convert_to_wav(source, output_dir=output_dir)
 
     print("Chunking audio...")
     chunks = chunk_audio(wav_path)
@@ -184,7 +119,7 @@ def process_input(source: str, output_dir: str | os.PathLike = DOWNLOAD_DIRECTOR
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Prepare a video/audio source for transcription.")
-    parser.add_argument("source", help="YouTube/video URL or local audio/video file path")
+    parser = argparse.ArgumentParser(description="Prepare uploaded media for transcription.")
+    parser.add_argument("source", help="Local audio/video file path")
     args = parser.parse_args()
     print(process_input(args.source))

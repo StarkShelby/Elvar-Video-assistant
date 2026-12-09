@@ -24,8 +24,7 @@ soundfile
 librosa
 numpy<2
 
-# YouTube downloading
-yt-dlp
+# YouTube transcripts are fetched through Supadata (utils/supadata_client.py)
 
 # ==========================================
 # LANGUAGE TRANSLATION

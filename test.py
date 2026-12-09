@@ -1,7 +1,7 @@
-from core.transcriber import transcribe_all
-from utils.audio_processor import process_input
+from utils.supadata_client import fetch_youtube_transcript
 
 source = "https://www.youtube.com/watch?v=GeVCpohRU8Y"
 
-chunks = process_input(source)
-print(transcribe_all(chunks))
+transcript, duration_seconds = fetch_youtube_transcript(source)
+print(f"Duration: {duration_seconds}")
+print(transcript)

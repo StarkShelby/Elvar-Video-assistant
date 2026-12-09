@@ -36,7 +36,8 @@ from core.rag_engine import ask_question, create_rag_chain, load_rag_chain
 from core.summarize import generate_title, summarize
 from core.transcriber import transcribe_all
 from core.vector_store import build_vector_store, get_retriever
-from utils.audio_processor import chunk_audio, convert_to_wav, download_youtube_audio
+from utils.audio_processor import chunk_audio, convert_to_wav
+from utils.supadata_client import fetch_youtube_transcript, is_youtube_url
 from auth_service import (
     SESSION_COOKIE_NAME,
     _get_user_from_token,
@@ -170,56 +171,52 @@ def _run_video_pipeline(
     collection_name = f"vidora_{session_id}"
 
     try:
-        # Stage 1: Downloading media (or preparing uploaded file)
-        _update_session(
-            session_id,
-            status="processing",
-            stage=1,
-            stage_label=STAGES[1],
-            stage_detail=(
-                "Downloading audio stream from YouTube via yt-dlp..."
-                if source_type == "youtube"
-                else "Validating uploaded media file..."
-            ),
-        )
-
         if source_type == "youtube":
-            wav_path = download_youtube_audio(source_value, output_dir=session_dir)
-            if not os.path.exists(wav_path):
-                # Fallback if yt-dlp produced a slightly different filename in session_dir
-                wav_candidates = list(Path(session_dir).glob("*.wav"))
-                if not wav_candidates:
-                    raise RuntimeError("YouTube audio download did not produce a WAV file.")
-                wav_path = str(wav_candidates[0])
+            _update_session(
+                session_id,
+                status="processing",
+                stage=1,
+                stage_label="Fetching transcript",
+                stage_detail="Fetching the video transcript from Supadata...",
+            )
+            transcript, duration_seconds = fetch_youtube_transcript(
+                source_value, language=language
+            )
+            _update_session(session_id, duration_seconds=duration_seconds)
         else:
+            # Uploaded media still follows the local audio extraction pipeline.
+            _update_session(
+                session_id,
+                status="processing",
+                stage=1,
+                stage_label=STAGES[1],
+                stage_detail="Validating uploaded media file...",
+            )
             wav_path = source_value
-
-        # Stage 2: Extracting audio & chunking
-        _update_session(
-            session_id,
-            stage=2,
-            stage_label=STAGES[2],
-            stage_detail="Converting audio to 16kHz mono WAV and splitting into chunks...",
-        )
-
-        if source_type != "youtube":
+            _update_session(
+                session_id,
+                stage=2,
+                stage_label=STAGES[2],
+                stage_detail="Converting audio to 16kHz mono WAV and splitting into chunks...",
+            )
             wav_path = convert_to_wav(wav_path)
 
-        audio_seg = AudioSegment.from_wav(wav_path)
-        duration_seconds = round(len(audio_seg) / 1000.0, 2)
-        chunks = chunk_audio(wav_path)
-        _update_session(session_id, duration_seconds=duration_seconds)
+            audio_seg = AudioSegment.from_wav(wav_path)
+            duration_seconds = round(len(audio_seg) / 1000.0, 2)
+            chunks = chunk_audio(wav_path)
+            _update_session(session_id, duration_seconds=duration_seconds)
 
-        # Stage 3: Transcribing audio with Whisper
-        _update_session(
-            session_id,
-            stage=3,
-            stage_label=STAGES[3],
-            stage_detail=f"Transcribing {len(chunks)} audio chunk(s) with OpenAI Whisper...",
-        )
-        transcript = transcribe_all(chunks, language=language)
+            # Stage 3: Transcribing uploaded media with Whisper
+            _update_session(
+                session_id,
+                stage=3,
+                stage_label=STAGES[3],
+                stage_detail=f"Transcribing {len(chunks)} audio chunk(s) with OpenAI Whisper...",
+            )
+            transcript = transcribe_all(chunks, language=language)
+
         if not transcript or not transcript.strip():
-            raise RuntimeError("Whisper produced an empty transcript for this media.")
+            raise RuntimeError("No transcript was produced for this media.")
 
         # Stage 4: Generating title & summary with Groq
         _update_session(
@@ -409,11 +406,11 @@ async def process_video(
         source_value = str(dest_path)
         source_label = safe_name
     else:
-        if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
+        if not is_youtube_url(cleaned_url):
             shutil.rmtree(session_dir, ignore_errors=True)
             raise HTTPException(
                 status_code=400,
-                detail="YouTube URL must start with http:// or https://.",
+                detail="Provide a valid YouTube video URL.",
             )
         source_type = "youtube"
         source_value = cleaned_url
