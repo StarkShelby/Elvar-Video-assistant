@@ -37,7 +37,7 @@ deep-translator
 # LANGCHAIN & GROQ
 # ==========================================
 
-langchain
+
 langchain-core
 langchain-community
 langchain-groq
