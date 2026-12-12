@@ -22,7 +22,6 @@ openai-whisper
 pydub
 soundfile
 librosa
-numpy<2
 
 # YouTube transcripts fetched through Supadata
 # utils/supadata_client.py
