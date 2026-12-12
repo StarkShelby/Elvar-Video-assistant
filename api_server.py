@@ -184,9 +184,16 @@ def _run_video_pipeline(session_id: str, source_type: str, source_value: str, la
 
         _update_session(
             session_id, stage=6, stage_label=STAGES[6],
-            stage_detail="Generating transcript embeddings with the cached Hugging Face model...",
+            stage_detail="Loading the multilingual embedding model (the first run may download it)...",
         )
-        vector_store = build_vector_store(transcript, collection_name=collection_name)
+        vector_store = build_vector_store(
+            transcript,
+            collection_name=collection_name,
+            progress_callback=lambda embedded, total: _update_session(
+                session_id,
+                stage_detail=f"Embedded {embedded}/{total} transcript chunks...",
+            ),
+        )
 
         _update_session(
             session_id, stage=7, stage_label=STAGES[7],

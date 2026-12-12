@@ -1,15 +1,16 @@
 
-"""Session-isolated Chroma vector stores using FastEmbed ONNX embeddings."""
+"""Session-isolated Chroma vector stores using cached Hugging Face embeddings."""
 
 import os
 import re
 import threading
 from functools import lru_cache
 from pathlib import Path
+from typing import Callable
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
@@ -31,24 +32,27 @@ _model_lock = threading.Lock()
 
 @lru_cache(maxsize=1)
 def get_embeddings():
-    """Load and cache one FastEmbed model per process."""
+    """Load and cache one CPU sentence-transformer model per process."""
     with _model_lock:
-        print(f"Loading FastEmbed model: {EMBEDDING_MODEL}")
+        print(f"Loading Hugging Face embedding model: {EMBEDDING_MODEL}")
 
-        embeddings = FastEmbedEmbeddings(
+        embeddings = HuggingFaceEmbeddings(
             model_name=EMBEDDING_MODEL,
-            batch_size=BATCH_SIZE,
-            parallel=1,
+            model_kwargs={"device": "cpu"},
+            encode_kwargs={
+                "normalize_embeddings": True,
+                "batch_size": BATCH_SIZE,
+            },
         )
 
         # Run a small initialization check before processing a full transcript.
         test_vector = embeddings.embed_query("ELVAR embedding initialization test")
 
         if not test_vector:
-            raise RuntimeError("FastEmbed returned an empty embedding.")
+            raise RuntimeError("Hugging Face returned an empty embedding.")
 
         print(
-            f"FastEmbed model loaded successfully. "
+            f"Hugging Face model loaded successfully. "
             f"Embedding dimensions: {len(test_vector)}"
         )
 
@@ -75,6 +79,7 @@ def _splitter():
 def build_vector_store(
     transcript: str,
     collection_name: str = CHROMA_NAME,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> Chroma:
     """Split transcript and store its embeddings in ChromaDB."""
 
@@ -121,9 +126,12 @@ def build_vector_store(
 
         store.add_documents(docs)
 
+        embedded = min(start + len(batch), total)
         print(
-            f"Embedded {min(start + len(batch), total)}/{total} chunks."
+            f"Embedded {embedded}/{total} chunks."
         )
+        if progress_callback is not None:
+            progress_callback(embedded, total)
 
     print(f"Vector store successfully created: {name}")
 
