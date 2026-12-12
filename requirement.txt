@@ -24,7 +24,8 @@ soundfile
 librosa
 numpy<2
 
-# YouTube transcripts are fetched through Supadata (utils/supadata_client.py)
+# YouTube transcripts fetched through Supadata
+# utils/supadata_client.py
 
 # ==========================================
 # LANGUAGE TRANSLATION
@@ -48,9 +49,7 @@ langchain-text-splitters
 
 chromadb
 langchain-chroma
-langchain-huggingface
-sentence-transformers
-transformers
+fastembed
 huggingface-hub
 
 # ==========================================
@@ -65,4 +64,3 @@ pypdf
 # ==========================================
 
 pandas
-fastembed
