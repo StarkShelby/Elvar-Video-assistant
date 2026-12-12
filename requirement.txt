@@ -19,7 +19,7 @@ tqdm
 pydub
 soundfile
 librosa
-numpy<2
+
 
 # Language translation
 deep-translator
@@ -42,4 +42,5 @@ reportlab
 pypdf
 
 # Data processing
-pandas
+numpy>=2.1,<3
+pandas==2.2.3
