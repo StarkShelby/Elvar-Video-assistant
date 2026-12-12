@@ -1,7 +1,6 @@
 
 # ==========================================
 # ELVAR - BACKEND REQUIREMENTS
-# Python 3.13
 # ==========================================
 
 # FastAPI backend
@@ -9,39 +8,63 @@ fastapi
 uvicorn[standard]
 python-multipart
 
-# Environment and utilities
+# Environment variables and utilities
 httpx
 python-dotenv
 requests
 tqdm
 
-# Audio processing
+# ==========================================
+# AUDIO PROCESSING & TRANSCRIPTION
+# ==========================================
+
+openai-whisper
 pydub
 soundfile
 librosa
+numpy<2
 
+# YouTube transcripts fetched through Supadata
+# utils/supadata_client.py
 
-# Language translation
+# ==========================================
+# LANGUAGE TRANSLATION
+# ==========================================
+
 deep-translator
 
-# LangChain and Groq
+# ==========================================
+# LANGCHAIN & GROQ
+# ==========================================
+
+
 langchain-core
 langchain-community
 langchain-groq
 langchain-text-splitters
 
-# Vector database
+# ==========================================
+# RAG & VECTOR DATABASE
+# ==========================================
+
 chromadb
 langchain-chroma
 fastembed
 huggingface-hub
 
-openai-whisper
-# Document processing
+# ==========================================
+# DOCUMENT PROCESSING
+# ==========================================
+
 reportlab
 pypdf
 
-# Data processing
+# ==========================================
+# DATA PROCESSING
+# ==========================================
+
+pandas
+wheel
 numpy>=2.1,<3
 pandas==2.2.3
 audioop-lts; python_version >= "3.13"
