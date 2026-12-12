@@ -23,7 +23,7 @@ EMBEDDING_MODEL = os.getenv(
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
 )
 
-BATCH_SIZE = max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", "8")))
+BATCH_SIZE = max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", "1")))
 CHUNK_SIZE = max(200, int(os.getenv("RAG_CHUNK_SIZE", "700")))
 CHUNK_OVERLAP = max(0, int(os.getenv("RAG_CHUNK_OVERLAP", "80")))
 
