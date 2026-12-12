@@ -36,11 +36,11 @@ deep-translator
 # LANGCHAIN & GROQ
 # ==========================================
 
-
 langchain-core
 langchain-community
 langchain-groq
 langchain-text-splitters
+langchain-huggingface[full]
 
 # ==========================================
 # RAG & VECTOR DATABASE
