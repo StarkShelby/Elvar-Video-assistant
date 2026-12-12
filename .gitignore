@@ -12,3 +12,5 @@ __pycache__/
 uvicorn[standard]
 # Environment variables
 .env
+.env.*
+!.env.example

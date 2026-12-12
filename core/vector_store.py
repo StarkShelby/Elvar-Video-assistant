@@ -10,7 +10,7 @@ from typing import Callable
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.embeddings import FastEmbedEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
@@ -32,31 +32,32 @@ _model_lock = threading.Lock()
 
 @lru_cache(maxsize=1)
 def get_embeddings():
-    """Load and cache one CPU sentence-transformer model per process."""
+    """Load and cache one multilingual FastEmbed model."""
     with _model_lock:
-        print(f"Loading Hugging Face embedding model: {EMBEDDING_MODEL}")
+        print(f"Loading FastEmbed model: {EMBEDDING_MODEL}", flush=True)
 
-        embeddings = HuggingFaceEmbeddings(
+        embeddings = FastEmbedEmbeddings(
             model_name=EMBEDDING_MODEL,
-            model_kwargs={"device": "cpu"},
-            encode_kwargs={
-                "normalize_embeddings": True,
-                "batch_size": BATCH_SIZE,
-            },
+            batch_size=BATCH_SIZE,
         )
 
-        # Run a small initialization check before processing a full transcript.
-        test_vector = embeddings.embed_query("ELVAR embedding initialization test")
+        print("Testing embedding initialization...", flush=True)
+
+        test_vector = embeddings.embed_query(
+            "ELVAR embedding initialization test"
+        )
 
         if not test_vector:
-            raise RuntimeError("Hugging Face returned an empty embedding.")
+            raise RuntimeError("FastEmbed returned an empty embedding.")
 
         print(
-            f"Hugging Face model loaded successfully. "
-            f"Embedding dimensions: {len(test_vector)}"
+            f"FastEmbed model loaded successfully. "
+            f"Embedding dimensions: {len(test_vector)}",
+            flush=True,
         )
 
         return embeddings
+
 
 
 def _collection(name: str) -> str:
