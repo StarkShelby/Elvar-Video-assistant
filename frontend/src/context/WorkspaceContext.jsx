@@ -9,6 +9,7 @@ import {
   getCurrentUser,
   getHealth,
   listSessions,
+  deleteChatHistory as deleteChatHistoryRequest,
   logoutUser,
 } from '../services/api';
 
@@ -21,7 +22,8 @@ export function WorkspaceProvider({ children }) {
   const [backendStatus, setBackendStatus] = useState({
     checked: false,
     online: false,
-    whisperModel: null,
+    transcriptionProvider: 'Groq hosted',
+    transcriptionModel: 'whisper-large-v3-turbo',
     groqConfigured: false,
   });
   const [language, setLanguage] = useState('english');
@@ -48,7 +50,8 @@ export function WorkspaceProvider({ children }) {
       setBackendStatus({
         checked: true,
         online: data?.status === 'ok',
-        whisperModel: data?.whisper_model || 'small',
+        transcriptionProvider: data?.transcription_provider || 'Groq hosted',
+        transcriptionModel: data?.transcription_model || 'whisper-large-v3-turbo',
         groqConfigured: Boolean(data?.groq_configured),
       });
       return true;
@@ -136,7 +139,15 @@ export function WorkspaceProvider({ children }) {
     }));
   }, []);
 
-  const clearChatHistory = useCallback((sessionId) => {
+  const replaceChatMessages = useCallback((sessionId, messages) => {
+    setChatHistoryBySession((prev) => ({
+      ...prev,
+      [sessionId]: messages,
+    }));
+  }, []);
+
+  const clearChatHistory = useCallback(async (sessionId) => {
+    await deleteChatHistoryRequest(sessionId);
     setChatHistoryBySession((prev) => {
       const next = { ...prev };
       delete next[sessionId];
@@ -157,6 +168,7 @@ export function WorkspaceProvider({ children }) {
         setLanguage,
         chatHistoryBySession,
         appendChatMessages,
+        replaceChatMessages,
         clearChatHistory,
         user,
         setUser,

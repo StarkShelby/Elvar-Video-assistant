@@ -1,69 +1,17 @@
-
-# ==========================================
-# ELVAR - BACKEND REQUIREMENTS
-# ==========================================
-
 # FastAPI backend
 fastapi
 uvicorn[standard]
 python-multipart
+pydantic
 
-# Environment variables and utilities
+# HTTP clients and environment configuration
 httpx
 python-dotenv
-requests
-tqdm
 
-# ==========================================
-# AUDIO PROCESSING & TRANSCRIPTION
-# ==========================================
-
-openai-whisper
-pydub
-soundfile
-librosa
-
-# YouTube transcripts fetched through Supadata
-# utils/supadata_client.py
-
-# ==========================================
-# LANGUAGE TRANSLATION
-# ==========================================
-
-deep-translator
-
-# ==========================================
-# LANGCHAIN & GROQ
-# ==========================================
-
+# Groq-powered summaries, insights, and transcript-grounded answers
 langchain-core
-langchain-community
 langchain-groq
 langchain-text-splitters
 
-
-# ==========================================
-# RAG & VECTOR DATABASE
-# ==========================================
-
-chromadb
-langchain-chroma
-fastembed
-huggingface-hub
-
-# ==========================================
-# DOCUMENT PROCESSING
-# ==========================================
-
-reportlab
-pypdf
-
-# ==========================================
-# DATA PROCESSING
-# ==========================================
-
-pandas
-wheel
-numpy>=2.1,<3
-pandas==2.2.3
-audioop-lts; python_version >= "3.13"
+# PostgreSQL persistence for hosted deployments
+psycopg[binary]>=3.2,<4

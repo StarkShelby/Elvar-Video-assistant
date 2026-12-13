@@ -114,7 +114,7 @@ export default function SettingsModal() {
                 <span>API: {backendStatus.online ? 'Connected' : 'Offline'}</span>
               </div>
               <div className="text-on-surface-muted font-mono text-mono-sm">
-                Whisper: {backendStatus.whisperModel || 'small'}
+                Transcription: {backendStatus.transcriptionProvider || 'Groq hosted'}
               </div>
               <div className="col-span-2 text-on-surface-muted font-mono text-mono-sm">
                 Groq API Key: {backendStatus.groqConfigured ? 'Configured' : 'Missing'}

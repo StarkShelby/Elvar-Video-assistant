@@ -4,7 +4,7 @@ import AppShell from '../layouts/AppShell';
 import StatusBadge from '../components/StatusBadge';
 import VideoThumbnail from '../components/VideoThumbnail';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { askQuestion, getProcessResults } from '../services/api';
+import { askQuestion, getChatHistory, getProcessResults } from '../services/api';
 
 function formatDate(isoString) {
   if (!isoString) return 'Today';
@@ -129,6 +129,7 @@ export default function VideoAnalysisPage() {
     sessions,
     chatHistoryBySession,
     appendChatMessages,
+    replaceChatMessages,
   } = useWorkspace();
 
   const completedSessions = useMemo(
@@ -171,6 +172,21 @@ export default function VideoAnalysisPage() {
   useEffect(() => {
     fetchResults();
   }, [fetchResults]);
+
+  useEffect(() => {
+    if (!resolvedSessionId) return undefined;
+    let active = true;
+    getChatHistory(resolvedSessionId)
+      .then((data) => {
+        if (active) replaceChatMessages(resolvedSessionId, data.messages || []);
+      })
+      .catch((err) => {
+        if (active) setQuickError(err.message || 'Failed to load chat history.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [resolvedSessionId, replaceChatMessages]);
 
   const actionItems = useMemo(
     () => parseActionItems(results?.action_items),
@@ -322,7 +338,7 @@ export default function VideoAnalysisPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status="ready" label="Indexed & Ready" />
                   <span className="font-mono text-mono-sm text-on-surface-muted bg-surface-elevated border border-border-subtle px-2 py-0.5 rounded-sm">
-                    Whisper · Groq · ChromaDB
+                    Groq · PostgreSQL search
                   </span>
                 </div>
 
@@ -609,7 +625,7 @@ export default function VideoAnalysisPage() {
                         Ask about this video
                       </h3>
                       <p className="font-body text-body-sm text-on-surface-muted">
-                        Answers are grounded in this video&apos;s ChromaDB transcript vectors.
+                        Answers use transcript passages matched with lexical full-text search.
                       </p>
                     </div>
                     <Link

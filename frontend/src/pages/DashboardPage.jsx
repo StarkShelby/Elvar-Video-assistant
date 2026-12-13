@@ -363,7 +363,7 @@ export default function DashboardPage() {
                 {formatTotalTime(metrics.totalDuration)}
               </span>
               <span className="font-mono text-mono-sm text-on-surface-muted tabular-nums">
-                Whisper {backendStatus.whisperModel || 'small'}
+                Groq {backendStatus.transcriptionModel || 'whisper-large-v3-turbo'}
               </span>
             </div>
           </article>

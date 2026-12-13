@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import AppShell from '../layouts/AppShell';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { askQuestion } from '../services/api';
+import { askQuestion, getChatHistory } from '../services/api';
 
 const SUGGESTED_PROMPTS = [
   'What are the main concepts discussed?',
@@ -17,6 +17,7 @@ export default function AiChatPage() {
     sessions,
     chatHistoryBySession,
     appendChatMessages,
+    replaceChatMessages,
     clearChatHistory,
   } = useWorkspace();
 
@@ -49,6 +50,21 @@ export default function AiChatPage() {
   const [error, setError] = useState('');
   const [lastFailedQuestion, setLastFailedQuestion] = useState('');
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!activeSessionId) return undefined;
+    let active = true;
+    getChatHistory(activeSessionId)
+      .then((data) => {
+        if (active) replaceChatMessages(activeSessionId, data.messages || []);
+      })
+      .catch((err) => {
+        if (active) setError(err.message || 'Failed to load chat history.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeSessionId, replaceChatMessages]);
 
   const sendQuestion = async (questionText) => {
     const trimmed = questionText.trim();
@@ -85,6 +101,15 @@ export default function AiChatPage() {
     sendQuestion(input);
   };
 
+  const handleClearHistory = async () => {
+    setError('');
+    try {
+      await clearChatHistory(activeSessionId);
+    } catch (err) {
+      setError(err.message || 'Failed to clear chat history.');
+    }
+  };
+
   return (
     <AppShell title="AI Chat">
       <main className="flex-1 flex flex-col max-w-4xl w-full mx-auto p-4 sm:p-6 gap-5 justify-between">
@@ -100,7 +125,7 @@ export default function AiChatPage() {
                 No indexed video selected
               </h2>
               <p className="font-body text-body-sm text-on-surface-muted max-w-md">
-                Process a video on the Dashboard first so Elvar can build a searchable ChromaDB knowledge base for your questions.
+                Process a video on the Dashboard first so Elvar can index its transcript for your questions.
               </p>
             </div>
             <Link
@@ -126,7 +151,7 @@ export default function AiChatPage() {
                     Context: {activeSession.title || activeSession.source_label || activeSessionId}
                   </span>
                   <span className="font-body text-body-sm text-on-surface-muted">
-                    Grounded in video transcript via ChromaDB + Groq
+                    Grounded in transcript passages via lexical full-text search (not semantic vectors), answered by Groq.
                   </span>
                 </div>
               </div>
@@ -152,7 +177,7 @@ export default function AiChatPage() {
                 {messages.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => clearChatHistory(activeSessionId)}
+                    onClick={handleClearHistory}
                     title="Clear conversation"
                     className="px-2 py-0.5 rounded-sm bg-surface-elevated hover:bg-surface-hover border border-border-subtle font-label text-label-sm text-on-surface-muted hover:text-on-surface"
                   >

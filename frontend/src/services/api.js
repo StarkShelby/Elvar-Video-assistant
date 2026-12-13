@@ -142,6 +142,16 @@ export function askQuestion(sessionId, question) {
   });
 }
 
+export function getChatHistory(sessionId) {
+  return requestJson(`/chat/${encodeURIComponent(sessionId)}/history`);
+}
+
+export function deleteChatHistory(sessionId) {
+  return requestJson(`/chat/${encodeURIComponent(sessionId)}/history`, {
+    method: 'DELETE',
+  });
+}
+
 export function getAuthProviders() {
   return requestJson('/auth/providers');
 }

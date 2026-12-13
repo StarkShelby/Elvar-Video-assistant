@@ -16,13 +16,13 @@ const PIPELINE_STAGES = [
   {
     id: 2,
     title: 'Extracting audio',
-    description: 'Converting to 16kHz mono WAV and chunking for Whisper',
+    description: 'Preparing small 16kHz mono chunks on disk',
     icon: 'graphic_eq',
   },
   {
     id: 3,
     title: 'Transcribing audio',
-    description: 'Running OpenAI Whisper speech-to-text across audio chunks',
+    description: 'Transcribing audio chunks sequentially with hosted Groq Whisper',
     icon: 'subtitles',
   },
   {
@@ -39,14 +39,14 @@ const PIPELINE_STAGES = [
   },
   {
     id: 6,
-    title: 'Creating vector embeddings',
-    description: 'Generating HuggingFace embeddings for transcript chunks',
+    title: 'Indexing transcript chunks',
+    description: 'Splitting the transcript into searchable passages',
     icon: 'memory',
   },
   {
     id: 7,
     title: 'Building searchable knowledge base',
-    description: 'Indexing vectors into session-scoped ChromaDB collection',
+    description: 'Preparing PostgreSQL full-text search for transcript chat',
     icon: 'hub',
   },
   {

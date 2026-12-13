@@ -1,5 +1,8 @@
 # Downloaded media
 download/
+data/*.db
+data/sessions.json
+vector_store/
 *.wav
 *.mp3
 *.mp4
