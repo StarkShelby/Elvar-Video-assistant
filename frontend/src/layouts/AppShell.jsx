@@ -15,11 +15,12 @@ const NAV_ITEMS = [
 
 export default function AppShell({ title, children }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const { user, backendStatus, checkHealth, refreshSessions, setSearchOpen, setSettingsOpen } =
     useWorkspace();
   const navigate = useNavigate();
 
-  const renderNavLinks = (onNavigate) => (
+  const renderNavLinks = (onNavigate, collapsed = false) => (
     <nav aria-label="Main navigation" className="flex flex-col gap-1">
       {NAV_ITEMS.map((item) => (
         <NavLink
@@ -27,10 +28,12 @@ export default function AppShell({ title, children }) {
           to={item.to}
           end={item.end}
           onClick={onNavigate}
+          aria-label={collapsed ? item.label : undefined}
+          title={collapsed ? item.label : undefined}
           className={({ isActive }) =>
             isActive
-              ? 'flex items-center gap-3 px-3 py-2 rounded bg-surface-elevated text-on-surface border border-border-subtle transition-colors duration-state-change'
-              : 'flex items-center gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-colors duration-state-change'
+              ? `flex items-center ${collapsed ? 'justify-center' : ''} gap-3 px-3 py-2 rounded bg-surface-elevated text-on-surface border border-border-subtle transition-all duration-state-change`
+              : `flex items-center ${collapsed ? 'justify-center' : ''} gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-all duration-state-change`
           }
         >
           {({ isActive }) => (
@@ -38,10 +41,11 @@ export default function AppShell({ title, children }) {
               <span
                 className={`material-symbols-outlined text-[18px] ${isActive ? 'text-primary' : ''}`}
                 aria-hidden="true"
+                title={collapsed ? item.label : undefined}
               >
                 {item.icon}
               </span>
-              <span className="font-label text-label-lg">{item.label}</span>
+              {!collapsed && <span className="font-label text-label-lg">{item.label}</span>}
             </>
           )}
         </NavLink>
@@ -52,12 +56,14 @@ export default function AppShell({ title, children }) {
           if (onNavigate) onNavigate();
           setSettingsOpen(true);
         }}
-        className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-colors duration-state-change text-left"
+        title={collapsed ? 'Settings' : undefined}
+        aria-label={collapsed ? 'Settings' : undefined}
+        className={`flex items-center ${collapsed ? 'justify-center' : ''} gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-colors duration-state-change text-left`}
       >
         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
           settings
         </span>
-        <span className="font-label text-label-lg">Settings</span>
+        {!collapsed && <span className="font-label text-label-lg">Settings</span>}
       </button>
     </nav>
   );
@@ -65,10 +71,23 @@ export default function AppShell({ title, children }) {
   return (
     <div className="min-h-screen flex bg-background text-on-background">
       {/* Persistent Left Sidebar (Desktop/Laptop) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:shrink-0 bg-sidebar border-r border-border-subtle min-h-screen justify-between p-4 sticky top-0 h-screen">
+      <aside className={`hidden lg:flex lg:flex-col ${sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-60'} lg:shrink-0 bg-sidebar border-r border-border-subtle min-h-screen justify-between p-4 sticky top-0 h-screen transition-[width] duration-200`}>
         <div className="flex flex-col gap-6">
-          <BrandMark />
-          {renderNavLinks()}
+          <div className={`flex ${sidebarCollapsed ? 'flex-col items-center gap-3' : 'items-center justify-between gap-2'}`}>
+            <BrandMark showBeta={!sidebarCollapsed} compact={sidebarCollapsed} />
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="w-8 h-8 shrink-0 rounded-md text-on-surface-muted hover:text-on-surface hover:bg-surface flex items-center justify-center transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {sidebarCollapsed ? 'left_panel_open' : 'left_panel_close'}
+              </span>
+            </button>
+          </div>
+          {renderNavLinks(undefined, sidebarCollapsed)}
         </div>
 
         {/* Bottom Account & Profile */}
@@ -76,27 +95,31 @@ export default function AppShell({ title, children }) {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-colors duration-state-change text-left"
+            title={sidebarCollapsed ? 'Account settings' : undefined}
+            aria-label={sidebarCollapsed ? 'Account settings' : undefined}
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : ''} gap-3 px-3 py-2 rounded text-on-surface-muted hover:text-on-surface hover:bg-surface transition-colors duration-state-change text-left`}
           >
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               manage_accounts
             </span>
-            <span className="font-label text-label-md">Account settings</span>
+            {!sidebarCollapsed && <span className="font-label text-label-md">Account settings</span>}
           </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="flex items-center gap-3 px-2 py-2 rounded bg-surface hover:bg-surface-elevated border border-border-subtle transition-colors duration-state-change text-left"
+            title={sidebarCollapsed ? user?.name || 'Account' : undefined}
+            aria-label={sidebarCollapsed ? user?.name || 'Account' : undefined}
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : ''} gap-3 px-2 py-2 rounded bg-surface hover:bg-surface-elevated border border-border-subtle transition-colors duration-state-change text-left`}
           >
             <UserAvatar name={user?.name} avatarUrl={user?.avatar_url} className="w-8 h-8" />
-            <div className="min-w-0 flex flex-col">
+            {!sidebarCollapsed && <div className="min-w-0 flex flex-col">
               <span className="font-label text-label-md text-on-surface truncate">
                 {user?.name || 'Account'}
               </span>
               <span className="font-body text-label-sm text-on-surface-muted truncate">
                 {user?.email || ''}
               </span>
-            </div>
+            </div>}
           </button>
         </div>
       </aside>

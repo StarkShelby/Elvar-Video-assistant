@@ -89,7 +89,7 @@ export default function SettingsModal() {
               <option value="hinglish">Hinglish / Hindi (Whisper hi)</option>
             </select>
             <p className="font-body text-body-sm text-on-surface-muted">
-              Passed directly to OpenAI Whisper during transcription.
+              Sent to hosted Groq Whisper when an uploaded media file is transcribed.
             </p>
           </div>
 

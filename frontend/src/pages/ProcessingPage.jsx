@@ -249,6 +249,33 @@ export default function ProcessingPage() {
                 </div>
               </div>
 
+              <div className={`process-visual ${isRunning ? 'process-visual-active' : ''}`}>
+                <div className="process-visual-icon">
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    {isCompleted ? 'task_alt' : isFailed ? 'error' : PIPELINE_STAGES[currentStage - 1]?.icon}
+                  </span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="font-label text-label-sm uppercase tracking-[0.14em] text-on-surface-muted">
+                    {isCompleted ? 'Workspace ready' : isFailed ? 'Needs attention' : 'Currently working'}
+                  </p>
+                  <p className="mt-1 font-title text-title-sm text-on-surface truncate">
+                    {isFailed ? 'Processing stopped' : isCompleted ? 'Your video is ready to explore' : job?.stage_label || PIPELINE_STAGES[currentStage - 1]?.title}
+                  </p>
+                  <p className="mt-1 font-body text-body-sm text-on-surface-muted line-clamp-2">
+                    {job?.stage_detail || PIPELINE_STAGES[currentStage - 1]?.description}
+                  </p>
+                </div>
+                <div
+                  className={`process-wave ${isRunning ? '' : 'process-wave-static'}`}
+                  aria-hidden="true"
+                >
+                  {[18, 30, 22, 38, 26, 34, 16, 29, 21, 36, 24, 31, 17, 27, 20, 33].map((height, index) => (
+                    <span key={index} style={{ '--wave-height': `${height}px`, '--wave-delay': `${index * 55}ms` }} />
+                  ))}
+                </div>
+              </div>
+
               {isFailed && job?.error && (
                 <div
                   role="alert"

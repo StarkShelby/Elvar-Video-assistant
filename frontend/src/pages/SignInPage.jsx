@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { getApiUrl, getAuthProviders, loginUser, registerUser } from '../services/api';
 
+const AuthRobot = lazy(() => import('../components/auth/AuthRobot'));
+
 export default function SignInPage() {
   const navigate = useNavigate();
+  const robotFrameRef = useRef(null);
   const [searchParams] = useSearchParams();
   const { setUser } = useWorkspace();
 
@@ -14,6 +17,8 @@ export default function SignInPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [robotMood, setRobotMood] = useState('idle');
+  const [robotVisible, setRobotVisible] = useState(true);
   const [errorMessage, setErrorMessage] = useState(
     () => searchParams.get('error') || ''
   );
@@ -31,6 +36,17 @@ export default function SignInPage() {
       });
   }, []);
 
+  useEffect(() => {
+    const element = robotFrameRef.current;
+    if (!element || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => setRobotVisible(entry.isIntersecting),
+      { threshold: 0.05 }
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   const handleOAuth = (provider) => {
     setErrorMessage('');
     if (!providers[provider]) {
@@ -46,6 +62,7 @@ export default function SignInPage() {
     e.preventDefault();
     setErrorMessage('');
     setSubmitting(true);
+    setRobotMood('thinking');
 
     try {
       const response = isSignUp
@@ -53,10 +70,13 @@ export default function SignInPage() {
         : await loginUser({ email, password });
 
       if (response?.user) {
+        setRobotMood('success');
+        await new Promise((resolve) => setTimeout(resolve, 420));
         setUser(response.user);
         navigate('/', { replace: true });
       }
     } catch (err) {
+      setRobotMood('error');
       setErrorMessage(err.message || 'Authentication failed.');
     } finally {
       setSubmitting(false);
@@ -64,26 +84,53 @@ export default function SignInPage() {
   };
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6 bg-background text-on-background">
-      <div className="w-full max-w-md flex flex-col gap-6">
-        {/* Brand Mark */}
-        <div className="flex items-center justify-center gap-2.5">
-          <img src="/favicon.svg" alt="Elvar logo" width={34} height={34} className="shrink-0 rounded-md" />
-          <span className="font-headline text-headline-md text-on-background tracking-tight">
-            Elvar
-          </span>
-        </div>
+    <main className="auth-page min-h-screen text-on-background">
+      <div className="auth-layout">
+        <section className="auth-story" aria-label="About Elvar">
+          <div className="flex items-center gap-2.5">
+            <img src="/favicon.svg" alt="" width={34} height={34} className="shrink-0 rounded-md" />
+            <span className="font-headline text-headline-md tracking-tight">Elvar</span>
+            <span className="auth-brand-tag">VIDEO INTELLIGENCE</span>
+          </div>
+          <div ref={robotFrameRef} className="auth-robot-frame">
+            <div className={`auth-robot-glow auth-robot-glow-${robotMood}`} />
+            <Suspense fallback={<div className="auth-robot-loading" aria-hidden="true" />}>
+              <AuthRobot mood={robotMood} isVisible={robotVisible} />
+            </Suspense>
+            <span className="auth-robot-caption">
+              {robotMood === 'thinking' ? 'One moment, I’m checking…' :
+                robotMood === 'success' ? 'Welcome back.' :
+                  robotMood === 'error' ? 'Let’s try that again.' :
+                    robotMood === 'shy' ? 'I’ll look away.' :
+                      robotMood === 'attentive' ? 'Ready when you are.' : 'Your video research partner'}
+            </span>
+          </div>
+          <div className="auth-story-copy">
+            <p className="auth-kicker">MAKE EVERY MINUTE COUNT</p>
+            <h1>Your videos.<br /><span>Understood.</span></h1>
+            <p>Turn hours of video into knowledge you can actually use.</p>
+          </div>
+          <div className="auth-proof-row" aria-label="Workspace features">
+            <span><i />Transcript search</span>
+            <span><i />Actionable insights</span>
+            <span><i />Grounded AI chat</span>
+          </div>
+        </section>
 
-        {/* Auth Card */}
-        <section className="bg-surface border border-border-subtle rounded-lg p-6 sm:p-8 flex flex-col gap-6">
-          <header className="flex flex-col gap-1.5 text-center">
-            <h1 className="font-headline text-headline-md text-on-surface">
-              {isSignUp ? 'Create your Elvar account' : 'Sign in to Elvar'}
-            </h1>
-            <p className="font-body text-body-sm text-on-surface-muted text-pretty">
-              Access your video transcripts, summaries, and workspace knowledge base.
-            </p>
-          </header>
+        <section className="auth-form-panel">
+          <div className="auth-form-brand flex items-center justify-center gap-2.5">
+            <img src="/favicon.svg" alt="" width={30} height={30} className="shrink-0 rounded-md" />
+            <span className="font-headline text-title-sm tracking-tight">Elvar</span>
+          </div>
+          <div className="auth-form-card">
+            <header className="flex flex-col gap-1.5 text-center">
+              <h1 className="font-headline text-headline-md text-on-surface">
+                {isSignUp ? 'Create your Elvar account' : 'Sign in to Elvar'}
+              </h1>
+              <p className="font-body text-body-sm text-on-surface-muted text-pretty">
+                Access your video transcripts, summaries, and workspace knowledge base.
+              </p>
+            </header>
 
           {errorMessage && (
             <div
@@ -149,6 +196,8 @@ export default function SignInPage() {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  onFocus={() => setRobotMood('attentive')}
+                  onBlur={() => setRobotMood('idle')}
                   autoComplete="name"
                   placeholder="Your full name"
                   className="w-full px-3.5 py-2.5 rounded bg-background text-on-surface placeholder:text-on-surface-subtle border border-border-subtle focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none font-body text-body-md transition-colors duration-state-change"
@@ -164,6 +213,8 @@ export default function SignInPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                onFocus={() => setRobotMood('attentive')}
+                onBlur={() => setRobotMood('idle')}
                 autoComplete="email"
                 placeholder="name@company.com"
                 className="w-full px-3.5 py-2.5 rounded bg-background text-on-surface placeholder:text-on-surface-subtle border border-border-subtle focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none font-body text-body-md transition-colors duration-state-change"
@@ -186,6 +237,8 @@ export default function SignInPage() {
                   minLength={isSignUp ? 8 : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  onFocus={() => setRobotMood('shy')}
+                  onBlur={() => setRobotMood('idle')}
                   autoComplete={isSignUp ? 'new-password' : 'current-password'}
                   placeholder={isSignUp ? 'At least 8 characters' : 'Enter your password'}
                   className="w-full pl-3.5 pr-10 py-2.5 rounded bg-background text-on-surface placeholder:text-on-surface-subtle border border-border-subtle focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none font-body text-body-md transition-colors duration-state-change"
@@ -234,12 +287,11 @@ export default function SignInPage() {
               {isSignUp ? 'Sign in' : 'Create an account'}
             </button>
           </div>
+          </div>
+          <p className="text-center font-body text-label-sm text-on-surface-muted text-pretty">
+            By continuing, you agree to Elvar&apos;s Terms of Service and Privacy Policy.
+          </p>
         </section>
-
-        {/* Legal Footer */}
-        <p className="text-center font-body text-label-sm text-on-surface-muted text-pretty">
-          By continuing, you agree to Elvar&apos;s Terms of Service and Privacy Policy.
-        </p>
       </div>
     </main>
   );

@@ -8,7 +8,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { processYoutubeUrl, uploadVideoFile } from '../services/api';
 
 const ACCEPTED_EXTENSIONS = ['.mp4', '.mp3', '.wav', '.mov', '.m4a', '.webm', '.ogg', '.flac'];
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 function formatDuration(seconds) {
   if (!seconds || seconds <= 0) return '0m';
@@ -60,6 +60,7 @@ export default function DashboardPage() {
     backendStatus,
     language,
     setLanguage,
+    user,
   } = useWorkspace();
 
   const [dragActive, setDragActive] = useState(false);
@@ -94,13 +95,13 @@ export default function DashboardPage() {
     const ext = dotIndex >= 0 ? name.slice(dotIndex).toLowerCase() : '';
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
       setErrorMessage(
-        `Unsupported file format "${ext || 'unknown'}". Supported formats: MP4, MP3, WAV, MOV, M4A, WEBM.`
+        `Unsupported file format "${ext || 'unknown'}". Supported formats: MP4, MP3, WAV, MOV, M4A, WEBM, OGG, FLAC.`
       );
       return;
     }
 
     if (file.size > MAX_FILE_BYTES) {
-      setErrorMessage('File exceeds the 2 GB maximum upload size.');
+      setErrorMessage('File exceeds the 100 MB maximum upload size.');
       return;
     }
 
@@ -152,12 +153,39 @@ export default function DashboardPage() {
 
   return (
     <AppShell title="Dashboard">
-      <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto flex flex-col gap-8">
-        {/* Full-Width 3D Hero Section */}
+      <main className="dashboard-content flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto flex flex-col gap-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="font-mono text-mono-sm uppercase tracking-[0.16em] text-on-surface-muted">
+              Your workspace
+            </p>
+            <h2 className="mt-1 font-headline text-headline-lg text-on-background">
+              Good to see you{user?.name ? `, ${user.name.split(' ')[0]}` : ''}.
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              to="/chat"
+              className="inline-flex items-center gap-2 rounded-md border border-border-strong bg-surface px-3.5 py-2 font-label text-label-md text-on-surface hover:bg-surface-elevated transition-colors"
+            >
+              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">forum</span>
+              Open AI Chat
+            </Link>
+            <button
+              type="button"
+              onClick={() => document.getElementById('processing-intake')?.scrollIntoView({ behavior: 'smooth' })}
+              className="inline-flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3.5 py-2 font-label text-label-md text-on-surface hover:bg-primary/15 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>
+              Process a video
+            </button>
+          </div>
+        </div>
+
         <HeroSection />
 
         {/* Main Upload & YouTube URL Section */}
-        <section className="bg-surface border border-border-subtle rounded-lg p-5 sm:p-6 flex flex-col gap-5">
+        <section id="processing-intake" className="intake-panel bg-surface border border-border-subtle rounded-xl p-5 sm:p-6 flex flex-col gap-5 shadow-soft-panel scroll-mt-20">
           {/* Drag-and-Drop Upload Area */}
           <div
             id="dropzone"
@@ -198,9 +226,9 @@ export default function DashboardPage() {
               <p className="font-body text-body-sm text-on-surface-muted">
                 Supported formats:{' '}
                 <span className="font-mono text-mono-sm text-on-surface">
-                  MP4, MP3, WAV, MOV
+                  MP4, MP3, WAV, MOV, M4A, WEBM, OGG, FLAC
                 </span>{' '}
-                · Up to 2 GB per file
+                · Up to 100 MB per file
               </p>
             </div>
 
@@ -496,6 +524,11 @@ export default function DashboardPage() {
                       </div>
                       <StatusBadge status={session.status} />
                     </div>
+                    {session.status === 'completed' && session.summary_preview && (
+                      <p className="font-body text-body-sm text-on-surface-muted line-clamp-2">
+                        {session.summary_preview}
+                      </p>
+                    )}
                   </Link>
                 );
               })}

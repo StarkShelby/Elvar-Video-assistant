@@ -268,13 +268,20 @@ def health_check():
 @app.get("/api/sessions")
 def list_sessions(current_user: dict = Depends(require_authenticated_user)):
     items = database.list_sessions(current_user["id"])
-    return {"sessions": [{
-        "session_id": x["session_id"], "status": x["status"], "stage": x["stage"],
-        "stage_label": x["stage_label"], "title": x.get("title") or x.get("source_label"),
-        "source_type": x.get("source_type"), "source_label": x.get("source_label"),
-        "language": x.get("language", "english"), "duration_seconds": x.get("duration_seconds"),
-        "created_at": x.get("created_at"), "error": x.get("error"),
-    } for x in items]}
+    sessions = []
+    for item in items:
+        results = item.get("results")
+        summary = results.get("summary") if isinstance(results, dict) else None
+        summary_preview = " ".join(summary.split())[:180] if isinstance(summary, str) else ""
+        sessions.append({
+            "session_id": item["session_id"], "status": item["status"], "stage": item["stage"],
+            "stage_label": item["stage_label"], "title": item.get("title") or item.get("source_label"),
+            "source_type": item.get("source_type"), "source_label": item.get("source_label"),
+            "language": item.get("language", "english"), "duration_seconds": item.get("duration_seconds"),
+            "created_at": item.get("created_at"), "error": item.get("error"),
+            "summary_preview": summary_preview,
+        })
+    return {"sessions": sessions}
 
 
 @app.post("/api/process")

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import AppShell from '../layouts/AppShell';
+import RichText from '../components/RichText';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { askQuestion, getChatHistory } from '../services/api';
 
@@ -49,6 +50,7 @@ export default function AiChatPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [lastFailedQuestion, setLastFailedQuestion] = useState('');
+  const [copiedMessageId, setCopiedMessageId] = useState(null);
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -110,9 +112,22 @@ export default function AiChatPage() {
     }
   };
 
+  const copyAnswer = async (message) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard access is unavailable in this browser.');
+      }
+      await navigator.clipboard.writeText(message.text);
+      setCopiedMessageId(message.id);
+      window.setTimeout(() => setCopiedMessageId(null), 1400);
+    } catch (err) {
+      setError(err.message || 'Could not copy this response.');
+    }
+  };
+
   return (
     <AppShell title="AI Chat">
-      <main className="flex-1 flex flex-col max-w-4xl w-full mx-auto p-4 sm:p-6 gap-5 justify-between">
+      <main className="chat-workspace flex-1 flex flex-col max-w-4xl w-full mx-auto p-4 sm:p-6 gap-5 justify-between min-h-[calc(100vh-3.5rem)]">
         {!activeSessionId ? (
           <section className="bg-surface border border-border-subtle rounded-lg p-8 flex flex-col items-center justify-center text-center gap-4 my-auto">
             <div className="w-12 h-12 rounded-lg bg-surface-elevated border border-border-subtle flex items-center justify-center text-primary">
@@ -188,7 +203,7 @@ export default function AiChatPage() {
             </div>
 
             {/* Conversation Area */}
-            <div id="chat-messages" className="flex-1 flex flex-col gap-5">
+            <div id="chat-messages" aria-live="polite" className="chat-transcript flex-1 min-h-64 max-h-[calc(100vh-22rem)] overflow-y-auto flex flex-col gap-5 pr-1">
               {messages.length === 0 && (
                 <article className="bg-surface border border-border-subtle rounded-lg p-5 flex flex-col gap-3">
                   <header className="flex items-center gap-2">
@@ -206,7 +221,7 @@ export default function AiChatPage() {
                     <strong className="text-on-surface">
                       {activeSession.title || activeSession.source_label}
                     </strong>
-                    . Responses are retrieved directly from this video&apos;s transcript vectors.
+                    . Responses are grounded in passages retrieved from this video&apos;s transcript.
                   </p>
                 </article>
               )}
@@ -243,11 +258,20 @@ export default function AiChatPage() {
                       )}
                     </header>
 
-                    <div className="font-body text-body-md text-on-surface-muted text-pretty whitespace-pre-line leading-relaxed">
-                      {msg.text}
-                    </div>
+                    <RichText>{msg.text}</RichText>
 
-                    <footer className="pt-3 border-t border-border-subtle flex flex-wrap items-center gap-2">
+                    <footer className="pt-3 border-t border-border-subtle flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => copyAnswer(msg)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm border border-border-subtle text-on-surface-muted hover:text-on-surface hover:bg-surface-elevated font-label text-label-sm transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                          {copiedMessageId === msg.id ? 'check' : 'content_copy'}
+                        </span>
+                        {copiedMessageId === msg.id ? 'Copied' : 'Copy response'}
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
                       <span className="font-label text-label-sm text-on-surface-muted mr-1">
                         Source:
                       </span>
@@ -260,6 +284,7 @@ export default function AiChatPage() {
                         </span>
                         View Transcript &amp; Analysis
                       </Link>
+                      </div>
                     </footer>
                   </article>
                 )

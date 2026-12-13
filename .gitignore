@@ -8,6 +8,9 @@ vector_store/
 *.mp4
 *.m4a
 
+# Frontend dependencies
+/frontend/node_modules/
+
 # Python
 .venv/
 __pycache__/

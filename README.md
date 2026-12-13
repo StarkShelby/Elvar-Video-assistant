@@ -48,6 +48,16 @@ Video titles come from YouTube's public oEmbed metadata for YouTube URLs and
 from the uploaded filename for media uploads. Transcript-generated titles are
 used only if the YouTube title lookup is unavailable.
 
+## Frontend experience
+
+The React workspace uses shared dark theme tokens, a collapsible desktop
+sidebar, and responsive dashboard, processing, analysis, and chat views. The
+sign-in page lazy-loads a low-detail Three.js robot that tracks pointer
+movement, reacts to form focus and auth outcomes, pauses when offscreen, and
+respects reduced-motion preferences. It has a static fallback when WebGL is
+unavailable. Assistant answers use `react-markdown` without enabling raw HTML,
+and the Markdown parser is loaded only when a response is rendered.
+
 ## Persistence
 
 Render's local disk is used only for temporary uploaded media and audio chunks.

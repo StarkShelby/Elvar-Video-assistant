@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import AppShell from '../layouts/AppShell';
+import RichText from '../components/RichText';
 import StatusBadge from '../components/StatusBadge';
 import VideoThumbnail from '../components/VideoThumbnail';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -122,6 +123,21 @@ function splitTranscriptSegments(transcript) {
   return segments;
 }
 
+function renderTranscriptMatch(segment, query) {
+  const search = query.trim();
+  if (!search) return segment;
+  const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return segment.split(new RegExp(`(${escaped})`, 'ig')).map((part, index) =>
+    part.toLowerCase() === search.toLowerCase() ? (
+      <mark key={`${part}-${index}`} className="rounded-sm bg-primary/25 text-on-surface px-0.5">
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
 export default function VideoAnalysisPage() {
   const { sessionId: paramSessionId } = useParams();
   const navigate = useNavigate();
@@ -145,6 +161,7 @@ export default function VideoAnalysisPage() {
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
   const [transcriptQuery, setTranscriptQuery] = useState('');
+  const [transcriptCopied, setTranscriptCopied] = useState(false);
 
   // Quick chat state
   const [quickQuestion, setQuickQuestion] = useState('');
@@ -241,6 +258,19 @@ export default function VideoAnalysisPage() {
       setQuickError(err.message || 'Failed to get answer from AI.');
     } finally {
       setQuickLoading(false);
+    }
+  };
+
+  const copyTranscript = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard access is unavailable in this browser.');
+      }
+      await navigator.clipboard.writeText(results?.transcript || '');
+      setTranscriptCopied(true);
+      window.setTimeout(() => setTranscriptCopied(false), 1400);
+    } catch (err) {
+      setQuickError(err.message || 'Could not copy the transcript.');
     }
   };
 
@@ -530,9 +560,21 @@ export default function VideoAnalysisPage() {
                         className="w-full pl-10 pr-3.5 py-2 rounded bg-background text-on-surface placeholder:text-on-surface-subtle border border-border-subtle focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none font-body text-body-md"
                       />
                     </div>
-                    <span className="font-mono text-mono-sm text-on-surface-muted tabular-nums">
-                      {filteredSegments.length} of {transcriptSegments.length} segments
-                    </span>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-mono text-mono-sm text-on-surface-muted tabular-nums">
+                        {filteredSegments.length} of {transcriptSegments.length} segments
+                      </span>
+                      <button
+                        type="button"
+                        onClick={copyTranscript}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle px-2.5 py-1.5 font-label text-label-sm text-on-surface-muted hover:text-on-surface hover:bg-surface-elevated"
+                      >
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                          {transcriptCopied ? 'check' : 'content_copy'}
+                        </span>
+                        {transcriptCopied ? 'Copied' : 'Copy transcript'}
+                      </button>
+                    </div>
                   </div>
 
                   {transcriptSegments.length === 0 ? (
@@ -554,7 +596,7 @@ export default function VideoAnalysisPage() {
                             #{String(idx + 1).padStart(2, '0')}
                           </span>
                           <p className="font-body text-body-md text-on-surface-muted text-pretty leading-relaxed">
-                            {segment}
+                            {renderTranscriptMatch(segment, transcriptQuery)}
                           </p>
                         </div>
                       ))}
@@ -660,9 +702,13 @@ export default function VideoAnalysisPage() {
                           <div className="font-label text-label-sm text-on-surface-muted mb-1">
                             {msg.role === 'user' ? 'You' : 'Elvar'}
                           </div>
-                          <p className="font-body text-body-md text-on-surface whitespace-pre-line">
-                            {msg.text}
-                          </p>
+                          {msg.role === 'assistant' ? (
+                            <RichText>{msg.text}</RichText>
+                          ) : (
+                            <p className="font-body text-body-md text-on-surface whitespace-pre-line">
+                              {msg.text}
+                            </p>
+                          )}
                         </div>
                       ))
                     )}
