@@ -6,6 +6,7 @@ import httpx
 
 from utils.supadata_client import (
     SupadataTranscriptError,
+    fetch_youtube_title,
     fetch_youtube_transcript,
     is_youtube_url,
 )
@@ -33,6 +34,31 @@ class FakeClient:
 
 
 class SupadataClientTests(unittest.TestCase):
+    def test_fetches_actual_youtube_title(self):
+        response = httpx.Response(
+            200,
+            json={"title": "The Real Video Title"},
+            request=httpx.Request("GET", "https://www.youtube.com/oembed"),
+        )
+
+        with patch("utils.supadata_client.httpx.get", return_value=response) as get:
+            title = fetch_youtube_title("https://youtu.be/abc123")
+
+        self.assertEqual(title, "The Real Video Title")
+        self.assertEqual(
+            get.call_args.kwargs["params"],
+            {"url": "https://youtu.be/abc123", "format": "json"},
+        )
+
+    def test_title_lookup_falls_back_when_youtube_metadata_is_unavailable(self):
+        response = httpx.Response(
+            404,
+            request=httpx.Request("GET", "https://www.youtube.com/oembed"),
+        )
+
+        with patch("utils.supadata_client.httpx.get", return_value=response):
+            self.assertIsNone(fetch_youtube_title("https://youtu.be/abc123"))
+
     def test_is_youtube_url_rejects_other_hosts(self):
         self.assertTrue(is_youtube_url("https://youtu.be/abc123"))
         self.assertTrue(is_youtube_url("https://m.youtube.com/watch?v=abc123"))

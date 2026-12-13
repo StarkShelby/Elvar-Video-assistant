@@ -26,7 +26,12 @@ def generate_title(transcript: str) -> str:
         ("human", "Transcript excerpt:\n{text}")])
     chain = prompt | get_llm(temperature=.2, max_tokens=80) | StrOutputParser()
     title = invoke_with_retry(chain, {"text": transcript[:5000]}, "Title generation")
-    return title.strip().strip('"')[:120] or "Untitled video"
+    title = title.strip().strip('"')
+    if title and title.lower() not in {"untitled", "untitled video"}:
+        return title[:120]
+    excerpt = " ".join(transcript.strip().split())
+    fallback = excerpt[:120]
+    return fallback.rsplit(" ", 1)[0] if len(excerpt) > 120 and " " in fallback else fallback
 
 def summarize(transcript: str) -> str:
     chunks = split_transcript(transcript)

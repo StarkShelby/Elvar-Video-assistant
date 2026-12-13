@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from urllib.parse import quote, urlparse
@@ -13,6 +14,8 @@ from dotenv import load_dotenv
 SUPADATA_API_BASE_URL = "https://api.supadata.ai/v1"
 SUPADATA_TRANSCRIPT_TIMEOUT_SECONDS = 10 * 60
 SUPADATA_POLL_INTERVAL_SECONDS = 1
+YOUTUBE_OEMBED_URL = "https://www.youtube.com/oembed"
+logger = logging.getLogger(__name__)
 
 
 class SupadataTranscriptError(RuntimeError):
@@ -31,6 +34,30 @@ def is_youtube_url(url: str) -> bool:
         or hostname == "youtube.com"
         or hostname.endswith(".youtube.com")
     )
+
+
+def fetch_youtube_title(url: str) -> str | None:
+    """Fetch the public video title from YouTube's oEmbed endpoint."""
+    if not is_youtube_url(url):
+        raise SupadataTranscriptError("Please provide a valid YouTube video URL.")
+
+    try:
+        response = httpx.get(
+            YOUTUBE_OEMBED_URL,
+            params={"url": url.strip(), "format": "json"},
+            timeout=httpx.Timeout(10.0, connect=5.0),
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Could not retrieve YouTube video title: %s", exc)
+        return None
+
+    title = payload.get("title") if isinstance(payload, dict) else None
+    if not isinstance(title, str) or not title.strip():
+        logger.warning("YouTube oEmbed response did not contain a video title.")
+        return None
+    return title.strip()
 
 
 def _language_code(language: str) -> str:

@@ -25,7 +25,11 @@ from core.extractor import extract_all_insights
 from core.rag_engine import answer_with_context
 from core.summarize import generate_title, summarize
 from core.transcriber import transcribe_media
-from utils.supadata_client import fetch_youtube_transcript, is_youtube_url
+from utils.supadata_client import (
+    fetch_youtube_title,
+    fetch_youtube_transcript,
+    is_youtube_url,
+)
 
 ALLOWED_EXTENSIONS = {".mp4", ".mp3", ".wav", ".mov", ".m4a", ".webm", ".ogg", ".flac"}
 MAX_UPLOAD_BYTES = max(
@@ -123,10 +127,15 @@ def _owned_session(
 
 def _run_video_pipeline(session_id: str, source_type: str, source_value: str, language: str) -> None:
     session_dir = SESSIONS_ROOT / session_id
+    session = database.get_session(session_id, include_transcript=False)
+    source_label = session.get("source_label") if session else None
 
     try:
         session_dir.mkdir(parents=True, exist_ok=True)
         if source_type == "youtube":
+            source_title = fetch_youtube_title(source_value)
+            if source_title:
+                _update_session(session_id, title=source_title)
             _update_session(
                 session_id, status="processing", stage=1,
                 stage_label="Fetching transcript",
@@ -135,6 +144,9 @@ def _run_video_pipeline(session_id: str, source_type: str, source_value: str, la
             transcript, duration = fetch_youtube_transcript(source_value, language=language)
             _update_session(session_id, duration_seconds=duration)
         else:
+            source_title = Path(source_label or source_value).stem
+            if source_title:
+                _update_session(session_id, title=source_title)
             _update_session(
                 session_id, status="processing", stage=1,
                 stage_label=STAGES[1], stage_detail="Validating uploaded media...",
@@ -165,7 +177,7 @@ def _run_video_pipeline(session_id: str, source_type: str, source_value: str, la
             session_id, stage=4, stage_label=STAGES[4],
             stage_detail="Generating title and executive summary...",
         )
-        title = generate_title(transcript)
+        title = source_title or generate_title(transcript)
         summary = summarize(transcript)
         _update_session(session_id, title=title)
 

@@ -44,6 +44,10 @@ YouTube continues to use Supadata and does not download media or invoke Groq
 transcription when a transcript is available. The eight progress stages and
 the existing API routes remain in place.
 
+Video titles come from YouTube's public oEmbed metadata for YouTube URLs and
+from the uploaded filename for media uploads. Transcript-generated titles are
+used only if the YouTube title lookup is unavailable.
+
 ## Persistence
 
 Render's local disk is used only for temporary uploaded media and audio chunks.
